@@ -1,5 +1,16 @@
 # Roadmap
 
+## Current proof target
+
+The **iOS on-device agent layer MVP** is the current proof target: speak or type a task, use local
+context, ask for approval, and complete the approved action on iPhone. Host and Simulator checks
+are supporting evidence, not physical-device proof.
+
+**Android S8** is research only. It is not an implementation or release target for this MVP.
+
+Cloud connectors, a 24/7 background service, wake words, a chat app, and cross-app or third-party
+UI automation are out of scope for the MVP.
+
 ## v0.1 — the loop
 App plus keyboard, arm-and-go, streaming insertion, on-device ASR and cleanup, local history,
 four skins. No account, no cloud, no subscription. Free on TestFlight.
@@ -20,5 +31,5 @@ The Pebble accessory, and the opt-in open-weight model download for people who w
 weights. Only if v0.2 users arm several times a day.
 
 ## Not scheduled
-iPad, Mac, Android, teams, sync, a chat interface. Each of these is a different product wearing
+iPad, Mac, teams and sync. Each of these is a different product wearing
 this one's clothes.

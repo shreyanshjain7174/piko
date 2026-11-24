@@ -75,9 +75,16 @@ package closure of the keyboard products; PikoMind must never reach the keyboard
 
 ### App-only memory storage
 
-`PikoMemory.SQLiteMemory(path:)` remains the `Memory`/`ItemStore` entry point. It delegates to
-the `PikoMind.SQLiteStore` actor at the same app-container `history.sqlite` URL. There is no
-second database, new package dependency, or change to `EphemeralMemory`.
+`PikoMind.SQLiteStore` is the single app-only local record. It stores each capture's user turn,
+assistant turns, tool receipts, facts, entities and embeddings in the same `history.sqlite`.
+`PikoMemory.SQLiteMemory(path:)` remains only the `Memory`/`ItemStore` adapter at that URL.
+
+Retrieval is bounded, not a growing prompt. Assistant and tool appends check cancellation and
+the active capture, then use a one-time commit permit through SQLite `COMMIT`. `PublishingMemory`
+does not expose those turns to the keyboard. The keyboard reads only an isolated, bounded,
+versioned fact snapshot and never opens the database. Deleting a capture cascades through
+`results_forget` to all turns in that capture session. No parallel database or receipt schema
+is created.
 
 Schema version 1 uses SQLite `user_version`. The only migration is shipped version 0 → final
 version 1. Opening an unversioned file adds `turns`, `facts`, `entities` and `embeddings`,
