@@ -8,9 +8,18 @@ enum AssistantTurnEvent: Sendable, Equatable {
     case cancellation(String)
     case tool(ToolOutcome)
     case personalFactAnswer(key: String, revision: Int64?, sourceTurn: Int64?)
+    case personalFactQuestion(key: String, revision: Int64?, sourceTurn: Int64?)
+    case personalFactTool(
+        ToolOutcome,
+        key: String,
+        revision: Int64?,
+        sourceTurn: Int64?
+    )
 }
 
 struct AssistantTurnRecorder: Sendable {
+    typealias CurrentCheck = @Sendable () async -> Bool
+
     private let memory: any Memory
 
     init(memory: any Memory) {
@@ -20,12 +29,18 @@ struct AssistantTurnRecorder: Sendable {
     func record(
         _ event: AssistantTurnEvent,
         captureID: UUID,
-        at: Date
+        at: Date,
+        isCurrent: @escaping CurrentCheck = { true }
     ) async throws {
+        try Task.checkCancellation()
         _ = try await memory.captureTurn(forCapture: captureID)
+        try Task.checkCancellation()
+        guard await isCurrent() else { throw CancellationError() }
 
         let (role, text) = turn(for: event)
         try MemoryTurn.validate(text: text, at: at)
+        try Task.checkCancellation()
+        guard await isCurrent() else { throw CancellationError() }
         _ = try await memory.appendTurn(session: captureID, role: role, text: text, at: at)
     }
 
@@ -41,25 +56,42 @@ struct AssistantTurnRecorder: Sendable {
                 "kind=personal-fact-answer;key=\(key);"
                     + "revision=\(lsn(revision));sourceTurn=\(lsn(sourceTurn))"
             )
+        case let .personalFactQuestion(key, revision, sourceTurn):
+            (
+                .assistant,
+                "kind=personal-fact-question;key=\(key);"
+                    + "revision=\(lsn(revision));sourceTurn=\(lsn(sourceTurn))"
+            )
+        case let .personalFactTool(outcome, key, revision, sourceTurn):
+            (
+                .tool,
+                "kind=personal-fact-tool-outcome;tool=\(outcome.call.tool);"
+                    + "callID=\(outcome.call.id.uuidString);status=\(status(for: outcome));"
+                    + "key=\(key);revision=\(lsn(revision));sourceTurn=\(lsn(sourceTurn))"
+            )
         }
     }
 
     private func toolReceipt(for outcome: ToolOutcome) -> String {
-        let status: String
-        let text: String
-        switch outcome.status {
-        case let .done(message):
-            status = "done"
-            text = message
-        case let .skipped(message):
-            status = "skipped"
-            text = message
-        case let .failed(message):
-            status = "failed"
-            text = message
+        if outcome.call.tool == ToolName.remember || outcome.call.tool == ToolName.forget {
+            let key = PersonalIntent.parse(outcome.call.text)?.key ?? "unknown"
+            return "kind=personal-fact-tool-outcome;tool=\(outcome.call.tool);"
+                + "callID=\(outcome.call.id.uuidString);status=\(status(for: outcome));"
+                + "key=\(key);revision=\(lsn(outcome.call.expectedFactLSN));sourceTurn=nil"
+        }
+        let text = switch outcome.status {
+        case let .done(message), let .skipped(message), let .failed(message): message
         }
         return "kind=tool-outcome;tool=\(outcome.call.tool);"
-            + "callID=\(outcome.call.id.uuidString);status=\(status);text=\(text)"
+            + "callID=\(outcome.call.id.uuidString);status=\(status(for: outcome));text=\(text)"
+    }
+
+    private func status(for outcome: ToolOutcome) -> String {
+        switch outcome.status {
+        case .done: "done"
+        case .skipped: "skipped"
+        case .failed: "failed"
+        }
     }
 
     private func lsn(_ value: Int64?) -> String {

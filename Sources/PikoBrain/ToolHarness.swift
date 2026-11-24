@@ -41,20 +41,30 @@ public struct ToolHarness: Sendable {
     public func run(_ plan: [ToolCall], approve: @Sendable (ToolCall) async -> Bool) async -> [ToolOutcome] {
         var outcomes: [ToolOutcome] = []
         for call in plan.prefix(maxSteps) {
+            guard !Task.isCancelled else { break }
             guard let tool = tools[call.tool] else {
                 outcomes.append(.init(call: call, status: .skipped("Piko can't do that yet")))
                 continue
             }
-            if tool.descriptor.risk == .external || call.tool == ToolName.remember || call.tool == ToolName.forget,
-               !(await approve(call)) {
-                outcomes.append(.init(call: call, status: .skipped("Not approved")))
-                continue
+            if tool.descriptor.risk == .external || call.tool == ToolName.remember || call.tool == ToolName.forget {
+                let approved = await approve(call)
+                guard !Task.isCancelled else { break }
+                if !approved {
+                    outcomes.append(.init(call: call, status: .skipped("Not approved")))
+                    continue
+                }
             }
             do {
-                outcomes.append(.init(call: call, status: .done(try await tool.run(call))))
+                let message = try await tool.run(call)
+                guard !Task.isCancelled else { break }
+                outcomes.append(.init(call: call, status: .done(message)))
             } catch let error as PersonalFactToolError {
+                guard !Task.isCancelled else { break }
                 outcomes.append(.init(call: call, status: .failed(error.userMessage)))
+            } catch is CancellationError {
+                break
             } catch {
+                guard !Task.isCancelled else { break }
                 outcomes.append(.init(call: call, status: .failed("That didn't work")))
             }
         }

@@ -19,6 +19,41 @@ private struct FakeTool: PikoTool {
     }
 }
 
+private actor ToolRunGate {
+    private var waiting: CheckedContinuation<Void, Never>?
+    private var observer: CheckedContinuation<Void, Never>?
+    private var hasArrived = false
+
+    func pause() async {
+        hasArrived = true
+        observer?.resume()
+        observer = nil
+        await withCheckedContinuation { waiting = $0 }
+    }
+
+    func arrived() async {
+        if hasArrived { return }
+        await withCheckedContinuation { observer = $0 }
+    }
+
+    func release() {
+        waiting?.resume()
+        waiting = nil
+    }
+}
+
+private struct GatedTool: PikoTool {
+    let descriptor: ToolDescriptor
+    let gate: ToolRunGate
+    let ledger: Ledger
+
+    func run(_ call: ToolCall) async throws -> String {
+        if call.text == "first" { await gate.pause() }
+        await ledger.add(call.text)
+        return "Did \(call.text)"
+    }
+}
+
 @Suite struct ToolHarnessTests {
     private func harness(_ ledger: Ledger, failing: Bool = false) -> ToolHarness {
         ToolHarness(tools: [
@@ -63,6 +98,30 @@ private struct FakeTool: PikoTool {
         let outcomes = await harness(ledger).run(plan, approve: { _ in true })
         #expect(outcomes.count == 5)
         #expect(await ledger.ran.count == 5)
+    }
+
+    @Test func cancellationDuringOneStepDoesNotStartTheNextStep() async {
+        let gate = ToolRunGate()
+        let ledger = Ledger()
+        let harness = ToolHarness(tools: [
+            GatedTool(
+                descriptor: .init(name: ToolName.note, summary: "", risk: .local),
+                gate: gate,
+                ledger: ledger
+            ),
+        ])
+        let task = Task {
+            await harness.run([
+                ToolCall(tool: ToolName.note, text: "first"),
+                ToolCall(tool: ToolName.note, text: "second"),
+            ], approve: { _ in true })
+        }
+        await gate.arrived()
+        task.cancel()
+        await gate.release()
+        _ = await task.value
+
+        #expect(await ledger.ran == ["first"])
     }
 
     @Test func approvalBindsExactRegisteredExternalCallNotJustItsNameOrID() async {

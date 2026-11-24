@@ -62,6 +62,52 @@ struct AssistantTurnRecorderTests {
         #expect(receipts.allSatisfy { $0.session == capture.id })
     }
 
+    @Test("Personal-fact questions and mutations persist metadata, never the visible value")
+    func personalMutationReceiptsAreValueFree() async throws {
+        let path = assistantRecorderFixturePath()
+        defer { removeAssistantRecorderFixture(path) }
+        let memory = try SQLiteMemory(path: path)
+        let secret = "Riya-PRIVATE-FACT-VALUE"
+        let capture = CaptureResult(raw: "Remember my sister is \(secret)",
+                                    shipped: "Remember my sister is \(secret)")
+        await memory.record(capture)
+        let source = try await memory.captureTurn(forCapture: capture.id)
+        let call = ToolCall(
+            tool: ToolName.remember,
+            text: capture.shipped,
+            sourceCaptureID: capture.id
+        )
+        let outcome = ToolOutcome(call: call, status: .done("Remembered: your sister is \(secret)"))
+        let recorder = AssistantTurnRecorder(memory: memory)
+
+        try await recorder.record(
+            .personalFactQuestion(
+                key: "my/sister",
+                revision: nil,
+                sourceTurn: source.lsn
+            ),
+            captureID: capture.id,
+            at: Date(timeIntervalSince1970: 1_700_000_005)
+        )
+        try await recorder.record(
+            .personalFactTool(
+                outcome,
+                key: "my/sister",
+                revision: 4,
+                sourceTurn: source.lsn
+            ),
+            captureID: capture.id,
+            at: Date(timeIntervalSince1970: 1_700_000_006)
+        )
+
+        let receipts = try await memory.turns(in: capture.id, limit: 10)
+            .filter { $0.role == .assistant || $0.role == .tool }
+        #expect(receipts.count == 2)
+        #expect(receipts.allSatisfy { !$0.text.contains(secret) })
+        #expect(receipts.contains { $0.text.contains("kind=personal-fact-question") })
+        #expect(receipts.contains { $0.text.contains("kind=personal-fact-tool-outcome") })
+    }
+
     @Test("Tool outcomes each persist one deterministic tool receipt")
     func toolReceipts() async throws {
         let path = assistantRecorderFixturePath()
@@ -222,6 +268,132 @@ struct AssistantTurnRecorderTests {
         let turns = try await memory.turns(in: capture.id, limit: 10)
         #expect(turns.count == 1)
         #expect(turns.first?.role == .user)
+    }
+
+    @Test(arguments: ["stop", "dismissal"])
+    func transitionDuringCaptureLookupCannotAppend(_ event: String) async throws {
+        let path = assistantRecorderFixturePath()
+        defer { removeAssistantRecorderFixture(path) }
+        let underlying = try SQLiteMemory(path: path)
+        let capture = CaptureResult(raw: "Wait for it", shipped: "Wait for it")
+        await underlying.record(capture)
+        let gate = RecorderLookupGate()
+        let validity = RecorderValidity()
+        let memory = RecorderGatedMemory(underlying: underlying, gate: gate)
+        let recorder = AssistantTurnRecorder(memory: memory)
+        let task = Task {
+            try await recorder.record(
+                .answer("Late answer"),
+                captureID: capture.id,
+                at: .now,
+                isCurrent: { await validity.isCurrent }
+            )
+        }
+        await gate.arrived()
+
+        if event == "stop" {
+            task.cancel()
+        } else {
+            await validity.invalidate()
+        }
+        await gate.release()
+
+        do {
+            try await task.value
+            Issue.record("Expected the stale receipt to be cancelled")
+        } catch is CancellationError {}
+        #expect(try await underlying.turns(in: capture.id, limit: 10)
+            .filter { $0.role == .assistant || $0.role == .tool }.isEmpty)
+    }
+}
+
+private actor RecorderLookupGate {
+    private var waiting: CheckedContinuation<Void, Never>?
+    private var observer: CheckedContinuation<Void, Never>?
+    private var hasArrived = false
+
+    func pause() async {
+        hasArrived = true
+        observer?.resume()
+        observer = nil
+        await withCheckedContinuation { waiting = $0 }
+    }
+
+    func arrived() async {
+        if hasArrived { return }
+        await withCheckedContinuation { observer = $0 }
+    }
+
+    func release() {
+        waiting?.resume()
+        waiting = nil
+    }
+}
+
+private actor RecorderValidity {
+    private(set) var isCurrent = true
+
+    func invalidate() {
+        isCurrent = false
+    }
+}
+
+private actor RecorderGatedMemory: Memory {
+    let underlying: SQLiteMemory
+    let gate: RecorderLookupGate
+
+    init(underlying: SQLiteMemory, gate: RecorderLookupGate) {
+        self.underlying = underlying
+        self.gate = gate
+    }
+
+    func record(_ result: CaptureResult) async { await underlying.record(result) }
+    func recordEdit(_ pair: EditPair) async { await underlying.recordEdit(pair) }
+    func lexicon(limit: Int) async -> [String] { await underlying.lexicon(limit: limit) }
+    func nearestEdits(to text: String, limit: Int) async -> [EditPair] {
+        await underlying.nearestEdits(to: text, limit: limit)
+    }
+    func search(_ query: String, limit: Int) async -> [CaptureResult] {
+        await underlying.search(query, limit: limit)
+    }
+    func delete(_ id: UUID) async { await underlying.delete(id) }
+    func appendTurn(session: UUID, role: MemoryTurn.Role, text: String, at: Date) async throws -> MemoryTurn {
+        try await underlying.appendTurn(session: session, role: role, text: text, at: at)
+    }
+    func captureTurn(forCapture id: UUID) async throws -> MemoryTurn {
+        await gate.pause()
+        return try await underlying.captureTurn(forCapture: id)
+    }
+    func turn(lsn: Int64) async throws -> MemoryTurn? { try await underlying.turn(lsn: lsn) }
+    func turns(in session: UUID, limit: Int) async throws -> [MemoryTurn] {
+        try await underlying.turns(in: session, limit: limit)
+    }
+    func setFact(_ input: MemoryFactInput, ifLSN: Int64?) async throws -> MemoryFact {
+        try await underlying.setFact(input, ifLSN: ifLSN)
+    }
+    func fact(forKey key: String) async throws -> MemoryFact? {
+        try await underlying.fact(forKey: key)
+    }
+    func facts(matching query: String?, limit: Int) async throws -> [MemoryFact] {
+        try await underlying.facts(matching: query, limit: limit)
+    }
+    func touchFact(forKey key: String, ifLSN: Int64, at: Date) async throws -> MemoryFact {
+        try await underlying.touchFact(forKey: key, ifLSN: ifLSN, at: at)
+    }
+    func forgetFact(forKey key: String, ifLSN: Int64) async throws {
+        try await underlying.forgetFact(forKey: key, ifLSN: ifLSN)
+    }
+    func createEntity(_ entity: MemoryEntity) async throws {
+        try await underlying.createEntity(entity)
+    }
+    func entity(id: String) async throws -> MemoryEntity? {
+        try await underlying.entity(id: id)
+    }
+    func entities(matching query: String?, limit: Int) async throws -> [MemoryEntity] {
+        try await underlying.entities(matching: query, limit: limit)
+    }
+    func forgetEntity(id: String) async throws {
+        try await underlying.forgetEntity(id: id)
     }
 }
 

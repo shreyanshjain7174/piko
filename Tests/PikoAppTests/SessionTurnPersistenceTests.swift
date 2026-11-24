@@ -116,6 +116,14 @@ private struct SessionSkippingTool: PikoTool {
     }
 }
 
+private actor SessionToolLedger {
+    private(set) var ran: [String] = []
+
+    func add(_ value: String) {
+        ran.append(value)
+    }
+}
+
 private final class SessionRawDatabase {
     private var handle: OpaquePointer?
 
@@ -190,6 +198,12 @@ struct SessionTurnPersistenceTests {
         await app.memory.record(capture)
         await model.respond(to: capture)
         return capture
+    }
+
+    private func persistedAssistantAndToolTexts(at path: URL) throws -> [String] {
+        try SessionRawDatabase(path: path)
+            .rows("SELECT text FROM turns WHERE role IN ('assistant','tool') ORDER BY lsn")
+            .compactMap(\.first)
     }
 
     @Test(arguments: [false, true])
@@ -353,6 +367,105 @@ struct SessionTurnPersistenceTests {
         #expect(late.isEmpty)
     }
 
+    @Test(arguments: ["dismissal", "background", "quiet"])
+    func transitionDuringTypedToolExecutionPersistsNoLateOutcome(_ event: String) async throws {
+        let gate = SessionDecisionGate()
+        let ledger = SessionToolLedger()
+        let tool = SessionTransitionTool(
+            descriptor: .init(name: "fixture.gated", summary: "Gated action", risk: .local),
+            runBlock: { call in
+                if call.text == "first" { await gate.pause() }
+                await ledger.add(call.text)
+                return "Did \(call.text)"
+            }
+        )
+        let decisions = SessionDecisionFixture([
+            .init(
+                decision: .act([
+                    ToolCall(tool: "fixture.gated", text: "first"),
+                    ToolCall(tool: "fixture.gated", text: "second"),
+                ]),
+                source: .model
+            ),
+        ])
+        let (path, app, model) = try fixture(
+            SessionFixtureDecider(fixture: decisions),
+            harness: ToolHarness(tools: [tool])
+        )
+        defer { clean(path) }
+        model.setQuietMode(false)
+        model.setCompanionActive(true)
+
+        let task = Task { await model.submitTypedRequest("Run both actions") }
+        await gate.arrived()
+        #expect(model.isExecutingTools)
+
+        switch event {
+        case "dismissal":
+            model.dismissAssistant()
+        case "background":
+            model.setCompanionActive(false)
+        default:
+            model.setQuietMode(true)
+        }
+        await gate.release()
+        #expect(await task.value == false)
+        #expect(await ledger.ran == ["first"])
+        #expect(model.assistant == nil)
+        #expect(!model.isExecutingTools)
+
+        let capture = try await self.capture("Run both actions", in: app.memory)
+        let persisted = try await app.memory.turns(in: capture.id, limit: 20)
+            .filter { $0.role == .assistant || $0.role == .tool }
+        #expect(persisted.isEmpty)
+    }
+
+    @Test
+    func doubleTypedE1ConfirmationIsExclusive() async throws {
+        let (path, app, model) = try fixture(
+            SessionFixtureDecider(fixture: SessionDecisionFixture([]))
+        )
+        defer { clean(path) }
+        #expect(await model.submitTypedRequest("Riya's usual is tea"))
+        guard case .contextProposals = model.assistant else {
+            Issue.record("Expected a pending E1 proposal")
+            return
+        }
+        let gate = SessionDecisionGate()
+        model.pauseTypedRequestBeforeRouteForTests = { await gate.pause() }
+        let first = Task { await model.submitTypedRequest("yes") }
+        await gate.arrived()
+        #expect(model.isBusy)
+        #expect(model.assistant == .thinking)
+        #expect(await model.submitTypedRequest("yes") == false)
+        await gate.release()
+        #expect(await first.value)
+        model.pauseTypedRequestBeforeRouteForTests = nil
+
+        #expect(try await app.memory.fact(forKey: "person/riya/usual")?.value == "tea")
+        #expect(await app.memory.search("yes", limit: 20).count == 1)
+    }
+
+    @Test
+    func parentCancellationClearsThinkingAndReturnsFalse() async throws {
+        let (path, _, model) = try fixture(
+            SessionFixtureDecider(fixture: SessionDecisionFixture([]))
+        )
+        defer { clean(path) }
+        let gate = SessionDecisionGate()
+        model.pauseTypedRequestBeforeRouteForTests = { await gate.pause() }
+        let task = Task { await model.submitTypedRequest("A request to cancel") }
+        await gate.arrived()
+        #expect(model.assistant == .thinking)
+        task.cancel()
+        await gate.release()
+
+        #expect(await task.value == false)
+        #expect(model.assistant == nil)
+        #expect(model.engineCaption == nil)
+        #expect(!model.isBusy)
+    }
+
     @Test
     func failedAnswerReceiptKeepsTheVisibleAnswerAndShowsANotice() async throws {
         let decisions = SessionDecisionFixture([
@@ -429,6 +542,65 @@ struct SessionTurnPersistenceTests {
         #expect(unknown.count == 1)
         #expect(unknown[0].text.contains("kind=personal-fact-answer"))
         #expect(!unknown[0].text.contains("Riya"))
+    }
+
+    @Test
+    func rememberConfirmationNeverPersistsTheValue() async throws {
+        let (path, _, model) = try fixture(
+            SessionFixtureDecider(fixture: SessionDecisionFixture([]))
+        )
+        defer { clean(path) }
+        #expect(await model.submitTypedRequest("Remember my sister is Riya"))
+        guard case .proposed(_, let prompt, _) = model.assistant else {
+            Issue.record("Expected the visible remember confirmation")
+            return
+        }
+        #expect(prompt.contains("Riya"))
+
+        let persisted = try persistedAssistantAndToolTexts(at: path)
+        #expect(persisted.allSatisfy { !$0.contains("Riya") })
+        #expect(persisted.contains { $0.contains("kind=personal-fact-question") })
+    }
+
+    @Test
+    func rememberOutcomeNeverPersistsTheValue() async throws {
+        let (path, app, model) = try fixture(
+            SessionFixtureDecider(fixture: SessionDecisionFixture([]))
+        )
+        defer { clean(path) }
+        #expect(await model.submitTypedRequest("Remember my sister is Riya"))
+        #expect(await model.submitTypedRequest("yes"))
+        guard case .done(let outcomes) = model.assistant,
+              case .done(let visible) = outcomes.first?.status else {
+            Issue.record("Expected the visible remember outcome")
+            return
+        }
+        #expect(visible.contains("Riya"))
+        #expect(try await app.memory.fact(forKey: "my/sister")?.value == "Riya")
+
+        let persisted = try persistedAssistantAndToolTexts(at: path)
+        #expect(persisted.allSatisfy { !$0.contains("Riya") })
+        #expect(persisted.contains { $0.contains("kind=personal-fact-tool-outcome") })
+    }
+
+    @Test
+    func contextPersonalAnswerNeverPersistsTheValue() async throws {
+        let (path, _, model) = try fixture(
+            SessionFixtureDecider(fixture: SessionDecisionFixture([]))
+        )
+        defer { clean(path) }
+        #expect(await model.submitTypedRequest("Riya's usual is tea"))
+        #expect(await model.submitTypedRequest("yes"))
+        #expect(await model.submitTypedRequest("what does Riya drink?"))
+        guard case .personalAnswer(let visible, _) = model.assistant else {
+            Issue.record("Expected the visible personal-context answer")
+            return
+        }
+        #expect(visible.contains("tea"))
+
+        let persisted = try persistedAssistantAndToolTexts(at: path)
+        #expect(persisted.allSatisfy { !$0.contains("tea") })
+        #expect(persisted.contains { $0.contains("kind=personal-fact-answer") })
     }
 
     @Test
