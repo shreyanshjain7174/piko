@@ -539,6 +539,58 @@ private final class RawDatabase {
         }
     }
 
+    @Test("Deleting a capture cascades every turn and turn-owned embedding")
+    func captureDeletionCascadesConversationTurns() async throws {
+        let path = temporaryFactsURL()
+        defer { try? FileManager.default.removeItem(at: path) }
+        let memory = try SQLiteMemory(path: path)
+        let removed = CaptureResult(raw: "Forgettable request", shipped: "Forgettable request")
+        let retained = CaptureResult(raw: "Keep this request", shipped: "Keep this request")
+        await memory.record(removed)
+        await memory.record(retained)
+        let removedUser = try await memory.captureTurn(forCapture: removed.id)
+        let retainedUser = try await memory.captureTurn(forCapture: retained.id)
+        let removedAssistant = try await memory.appendTurn(
+            session: removed.id, role: .assistant, text: "A transient answer", at: .now
+        )
+        let removedTool = try await memory.appendTurn(
+            session: removed.id, role: .tool, text: "A transient outcome", at: .now
+        )
+        let retainedAssistant = try await memory.appendTurn(
+            session: retained.id, role: .assistant, text: "A durable answer", at: .now
+        )
+        let retainedFact = try await memory.setFact(
+            MemoryFactInput(
+                key: "owner/city",
+                value: "Pune",
+                sourceTurn: retainedUser.lsn,
+                confidence: 1
+            ),
+            ifLSN: nil
+        )
+        let db = try RawDatabase(path)
+        try db.execute("""
+            INSERT INTO embeddings(ownerKind,ownerID,model,dimensions,vector) VALUES
+            ('turn','\(removedUser.lsn)','fixture',2,x'0000'),
+            ('turn','\(removedAssistant.lsn)','fixture',2,x'0000'),
+            ('turn','\(removedTool.lsn)','fixture',2,x'0000'),
+            ('turn','\(retainedAssistant.lsn)','fixture',2,x'0000'),
+            ('fact','\(retainedFact.key)','fixture',2,x'0000');
+            """)
+
+        await memory.delete(removed.id)
+
+        #expect(try await memory.turns(in: removed.id, limit: 20).isEmpty)
+        #expect(try await memory.turns(in: retained.id, limit: 20).count == 2)
+        #expect(try await memory.fact(forKey: retainedFact.key) == retainedFact)
+        #expect(try db.rows("""
+            SELECT ownerKind,ownerID FROM embeddings ORDER BY ownerKind,ownerID
+            """) == [
+            ["fact", retainedFact.key],
+            ["turn", String(retainedAssistant.lsn)],
+        ])
+    }
+
     @Test("Broken SQL read surfaces an error instead of pretending there are no facts")
     func brokenReadThrows() async throws {
         let path = temporaryFactsURL()

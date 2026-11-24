@@ -7,6 +7,11 @@ public struct ToolOutcome: Sendable, Equatable {
     }
     public var call: ToolCall
     public var status: Status
+
+    public init(call: ToolCall, status: Status) {
+        self.call = call
+        self.status = status
+    }
 }
 
 /// Runs a plan safely: only registered tools, at most `maxSteps`, and anything that changes

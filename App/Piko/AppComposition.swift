@@ -40,6 +40,7 @@ final class AppComposition {
     public let liveActivityController: LiveActivityController
     public let memory: any Memory
     let publishingMemory: PublishingMemory
+    let turnRecorder: AssistantTurnRecorder
     var onPublishFailure: (@MainActor (String) -> Void)?
     let items: any ItemStore
     let organizer: any Organizer = ModelOrganizer()
@@ -47,7 +48,8 @@ final class AppComposition {
     let dumpLog = DumpLog()
     let planner: any Planner = ModelPlanner()
     let decider: any AssistantDeciding
-    private(set) lazy var harness = ToolHarness(
+    private let testHarness: ToolHarness?
+    private(set) lazy var harness = testHarness ?? ToolHarness(
         tools: AssistantTools.all(memory: memory, items: items, reminders: reminders))
     private let captureLaunchRequestStore: CaptureLaunchRequestStore?
     private var isHandlingCaptureLaunch = false
@@ -65,17 +67,20 @@ final class AppComposition {
     /// App-native tests use a unique SQLite file; never read or write the owner's real history.
     static func isolatedForTests(historyPath: URL, decider: any AssistantDeciding = ModelDecider(),
                                  suggestionsContainer: URL? = nil,
-                                 writer: PublishingMemory.Writer? = nil) throws -> AppComposition {
+                                 writer: PublishingMemory.Writer? = nil,
+                                 harness: ToolHarness? = nil) throws -> AppComposition {
         let container = suggestionsContainer ?? historyPath.appendingPathExtension("suggestions")
         try FileManager.default.createDirectory(at: container, withIntermediateDirectories: true)
         return try AppComposition(historyPath: historyPath, decider: decider,
-                                  suggestionsContainer: container, writer: writer)
+                                  suggestionsContainer: container, writer: writer, harness: harness)
     }
     #endif
 
     private init(historyPath: URL? = nil, decider: any AssistantDeciding = ModelDecider(),
-                 suggestionsContainer: URL? = nil, writer: PublishingMemory.Writer? = nil) throws {
+                 suggestionsContainer: URL? = nil, writer: PublishingMemory.Writer? = nil,
+                 harness: ToolHarness? = nil) throws {
         self.decider = decider
+        self.testHarness = harness
         guard let channel = DarwinChannel() else { throw PikoError.sharedContainerUnavailable }
         self.channel = channel
         session = SessionCoordinator(channel: channel, interruptions: AVAudioSessionInterruptionSource(), audioLevels: channel, isForeground: { UIApplication.shared.applicationState == .active })
@@ -109,6 +114,7 @@ final class AppComposition {
         publishingMemory = publisher
         let memory: any Memory = publisher
         self.memory = memory
+        turnRecorder = AssistantTurnRecorder(memory: publisher)
         self.items = sqlite
         self.captureLaunchRequestStore = CaptureLaunchRequestStore()
 
