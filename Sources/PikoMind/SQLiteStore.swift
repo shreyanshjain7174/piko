@@ -370,17 +370,21 @@ extension SQLiteStore {
         guard await isCurrent() else { throw CancellationError() }
         try Task.checkCancellation()
         let token = commitToken ?? MemoryTurnCommitPermit().token()
-        return try personalTransaction(commitToken: token, beforeCommit: beforeCommit) {
-            try personalStatement("INSERT INTO turns (session,role,text,ts) VALUES (?,?,?,?)") { stmt in
-                try bind(session.uuidString, at: 1, in: stmt)
-                try bind(role.rawValue, at: 2, in: stmt)
-                try bind(text, at: 3, in: stmt)
-                try bind(at.timeIntervalSince1970, at: 4, in: stmt)
-                try stepDone(stmt)
+        return try await withTaskCancellationHandler {
+            try personalTransaction(commitToken: token, beforeCommit: beforeCommit) {
+                try personalStatement("INSERT INTO turns (session,role,text,ts) VALUES (?,?,?,?)") { stmt in
+                    try bind(session.uuidString, at: 1, in: stmt)
+                    try bind(role.rawValue, at: 2, in: stmt)
+                    try bind(text, at: 3, in: stmt)
+                    try bind(at.timeIntervalSince1970, at: 4, in: stmt)
+                    try stepDone(stmt)
+                }
+                let lsn = sqlite3_last_insert_rowid(db)
+                try Task.checkCancellation()
+                return MemoryTurn(lsn: lsn, session: session, role: role, text: text, at: at)
             }
-            let lsn = sqlite3_last_insert_rowid(db)
-            try Task.checkCancellation()
-            return MemoryTurn(lsn: lsn, session: session, role: role, text: text, at: at)
+        } onCancel: {
+            token.invalidate()
         }
     }
 

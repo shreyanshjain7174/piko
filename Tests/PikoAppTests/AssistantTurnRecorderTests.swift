@@ -346,6 +346,7 @@ struct AssistantTurnRecorderTests {
             await validity.invalidate()
             permit.invalidate()
         }
+        await gate.release()
 
         do {
             try await task.value

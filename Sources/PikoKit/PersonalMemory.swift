@@ -68,24 +68,21 @@ public final class MemoryTurnCommitToken: @unchecked Sendable {
                        _ operation: () throws -> Void) throws {
         try permit.commit(token: self, beforeCommit: beforeCommit, operation: operation)
     }
+
+    @_spi(PikoMemoryPersistence)
+    public func invalidate() {
+        permit.invalidate()
+    }
 }
 
 /// Synchronous transition ownership for the app's conditional turn-append path.
 public final class MemoryTurnCommitPermit: @unchecked Sendable {
     private let lock = NSLock()
     private var generation: UInt64 = 0
-    private let beforeInvalidation: (@Sendable () -> Void)?
 
-    public init() {
-        beforeInvalidation = nil
-    }
-
-    init(beforeInvalidation: @escaping @Sendable () -> Void) {
-        self.beforeInvalidation = beforeInvalidation
-    }
+    public init() {}
 
     public func invalidate() {
-        beforeInvalidation?()
         lock.lock()
         generation &+= 1
         lock.unlock()
@@ -104,12 +101,24 @@ public final class MemoryTurnCommitPermit: @unchecked Sendable {
         operation: () throws -> Void
     ) throws {
         lock.lock()
+        do {
+            try Task.checkCancellation()
+            guard !token.isConsumed, generation == token.generation else {
+                throw CancellationError()
+            }
+        } catch {
+            lock.unlock()
+            throw error
+        }
+        lock.unlock()
+
+        beforeCommit?()
+
+        lock.lock()
         defer { lock.unlock() }
         try Task.checkCancellation()
-        guard !token.isConsumed, generation == token.generation else { throw CancellationError() }
-        beforeCommit?()
-        try Task.checkCancellation()
         guard generation == token.generation else { throw CancellationError() }
+        guard !token.isConsumed else { throw CancellationError() }
         token.isConsumed = true
         try operation()
     }

@@ -6,7 +6,7 @@ import SQLite3
 import Testing
 @testable import Piko
 
-#if DEBUG && targetEnvironment(simulator)
+#if DEBUG
 private actor SessionDecisionFixture {
     private var responses: [DecisionResult]
     private(set) var requests: [(String, DecisionContext)] = []
@@ -57,16 +57,31 @@ private actor SessionDecisionGate {
 
 private final class SessionAppendCommitGate: @unchecked Sendable {
     private let condition = NSCondition()
+    private var armed: Bool
     private var didArrive = false
     private var shouldRelease = false
     private var observer: CheckedContinuation<Void, Never>?
 
+    init(armed: Bool = true) {
+        self.armed = armed
+    }
+
     func pause() {
         condition.lock()
+        guard armed else {
+            condition.unlock()
+            return
+        }
         didArrive = true
         observer?.resume()
         observer = nil
         while !shouldRelease { condition.wait() }
+        condition.unlock()
+    }
+
+    func arm() {
+        condition.lock()
+        armed = true
         condition.unlock()
     }
 
@@ -419,8 +434,6 @@ struct SessionTurnPersistenceTests {
             turnAppendBeforeCommit: { appendGate.pause() }
         )
         defer { clean(path) }
-        model.setResponseInvalidationObserverForTests { appendGate.release() }
-        defer { model.setResponseInvalidationObserverForTests(nil) }
         model.setQuietMode(false)
         model.setCompanionActive(true)
         defer { model.setCompanionActive(false) }
@@ -440,6 +453,7 @@ struct SessionTurnPersistenceTests {
         default:
             model.setQuietMode(true)
         }
+        appendGate.release()
         #expect(await task.value == false)
         #expect(model.assistant == nil)
         #expect(model.engineCaption == nil)
@@ -448,8 +462,13 @@ struct SessionTurnPersistenceTests {
             "Persist through the real app chain",
             in: app.memory
         )
-        #expect(try await app.memory.turns(in: capture.id, limit: 10)
-            .filter { $0.role == .assistant || $0.role == .tool }.isEmpty)
+        do {
+            let late = try await app.memory.turns(in: capture.id, limit: 10)
+                .filter { $0.role == .assistant || $0.role == .tool }
+            #expect(late.isEmpty, "Late turns: \(late.map(\.text))")
+        } catch {
+            Issue.record("Could not inspect the cancelled capture: \(error)")
+        }
     }
 
     @Test(arguments: ["dismissal", "background", "quiet"])
@@ -552,25 +571,25 @@ struct SessionTurnPersistenceTests {
 
     @Test
     func directProposalDismissalDuringReceiptAppendInvalidatesTheTransition() async throws {
-        let appendGate = SessionAppendCommitGate()
+        let appendGate = SessionAppendCommitGate(armed: false)
         let (path, app, model) = try fixture(
             SessionFixtureDecider(fixture: SessionDecisionFixture([])),
             turnAppendBeforeCommit: { appendGate.pause() }
         )
         defer { clean(path) }
-        model.setResponseInvalidationObserverForTests { appendGate.release() }
-        defer { model.setResponseInvalidationObserverForTests(nil) }
         #expect(await model.submitTypedRequest("Riya's usual is tea"))
         guard case .contextProposals(let card) = model.assistant,
               let row = card.items.first else {
             Issue.record("Expected a pending E1 proposal")
             return
         }
+        appendGate.arm()
         let save = Task {
             await model.saveProposal(card.id, row: row.id)
         }
         await appendGate.waitUntilArrived()
         model.dismissProposalCard(card.id)
+        appendGate.release()
         await save.value
 
         #expect(model.assistant == nil)

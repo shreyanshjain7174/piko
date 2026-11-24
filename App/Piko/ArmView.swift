@@ -105,44 +105,16 @@ final class HomeViewModel: ObservableObject {
         let revision: Int64?
         let sourceTurn: Int64?
     }
-    private final class ResponseInvalidationObserver: @unchecked Sendable {
-        private let lock = NSLock()
-        private var handler: (@Sendable () -> Void)?
-
-        func notify() {
-            lock.lock()
-            let current = handler
-            lock.unlock()
-            current?()
-        }
-
-        #if DEBUG
-        func set(_ handler: (@Sendable () -> Void)?) {
-            lock.lock()
-            self.handler = handler
-            lock.unlock()
-        }
-        #endif
-    }
-
     private final class ResponseTransition: @unchecked Sendable {
-        private let observer = ResponseInvalidationObserver()
         private let permit = MemoryTurnCommitPermit()
 
         func rotate() {
-            observer.notify()
             permit.invalidate()
         }
 
         func commitToken() -> MemoryTurnCommitToken {
             permit.token()
         }
-
-        #if DEBUG
-        func setInvalidationObserverForTests(_ handler: (@Sendable () -> Void)?) {
-            observer.set(handler)
-        }
-        #endif
     }
     private var clarification: Clarification?
     private var actionRequest: String?
@@ -155,9 +127,6 @@ final class HomeViewModel: ObservableObject {
     private var isFollowUp = false
     #if DEBUG
     func simulateFollowUpForTests() { isFollowUp = true }
-    func setResponseInvalidationObserverForTests(_ handler: (@Sendable () -> Void)?) {
-        responseTransition.setInvalidationObserverForTests(handler)
-    }
     #endif
     /// Set when listening is cancelled by a tap, so the clipped words are not treated as speech.
     private var discardNextResult = false

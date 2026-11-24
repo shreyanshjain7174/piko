@@ -143,9 +143,7 @@ private final class CommitTestResult: @unchecked Sendable {
 @Test("a transition invalidation waits for an in-flight receipt commit")
 func memoryTurnCommitPermitSerializesCommitAndInvalidation() throws {
     let invalidationAttempted = DispatchSemaphore(value: 0)
-    let permit = MemoryTurnCommitPermit(
-        beforeInvalidation: { invalidationAttempted.signal() }
-    )
+    let permit = MemoryTurnCommitPermit()
     let token = permit.token()
     let enteredCommit = DispatchSemaphore(value: 0)
     let releaseCommit = DispatchSemaphore(value: 0)
@@ -172,6 +170,7 @@ func memoryTurnCommitPermitSerializesCommitAndInvalidation() throws {
     }
 
     DispatchQueue.global().async {
+        invalidationAttempted.signal()
         permit.invalidate()
         invalidationFinished.signal()
     }
