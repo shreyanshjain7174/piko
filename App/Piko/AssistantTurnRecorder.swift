@@ -19,33 +19,23 @@ enum AssistantTurnEvent: Sendable, Equatable {
 
 struct AssistantTurnRecorder: Sendable {
     typealias CurrentCheck = @Sendable () async -> Bool
+    typealias CommitCheck = @Sendable () -> Bool
     typealias AppendTurn = @Sendable (
         _ session: UUID,
         _ role: MemoryTurn.Role,
         _ text: String,
         _ at: Date,
-        _ isCurrent: @escaping CurrentCheck
+        _ isCurrent: @escaping CurrentCheck,
+        _ canCommit: @escaping CommitCheck
     ) async throws -> MemoryTurn
 
     private let memory: any Memory
     private let appendTurn: AppendTurn
 
-    private enum AppendResult: Sendable {
-        case persisted(MemoryTurn)
-        case stale
-    }
-
     init(memory: any Memory) {
         self.memory = memory
-        appendTurn = { session, role, text, at, isCurrent in
-            try await Self.appendCooperatively(
-                memory: memory,
-                session: session,
-                role: role,
-                text: text,
-                at: at,
-                isCurrent: isCurrent
-            )
+        appendTurn = { session, role, text, at, _, _ in
+            try await memory.appendTurn(session: session, role: role, text: text, at: at)
         }
     }
 
@@ -58,7 +48,8 @@ struct AssistantTurnRecorder: Sendable {
         _ event: AssistantTurnEvent,
         captureID: UUID,
         at: Date,
-        isCurrent: @escaping CurrentCheck = { true }
+        isCurrent: @escaping CurrentCheck = { true },
+        canCommit: @escaping CommitCheck = { true }
     ) async throws {
         try Task.checkCancellation()
         _ = try await memory.captureTurn(forCapture: captureID)
@@ -69,52 +60,7 @@ struct AssistantTurnRecorder: Sendable {
         try MemoryTurn.validate(text: text, at: at)
         try Task.checkCancellation()
         guard await isCurrent() else { throw CancellationError() }
-        _ = try await appendTurn(captureID, role, text, at, isCurrent)
-        try Task.checkCancellation()
-        guard await isCurrent() else { throw CancellationError() }
-    }
-
-    private static func appendCooperatively(
-        memory: any Memory,
-        session: UUID,
-        role: MemoryTurn.Role,
-        text: String,
-        at: Date,
-        isCurrent: @escaping CurrentCheck
-    ) async throws -> MemoryTurn {
-        try await withThrowingTaskGroup(of: AppendResult.self) { group in
-            group.addTask {
-                .persisted(
-                    try await memory.appendTurn(
-                        session: session,
-                        role: role,
-                        text: text,
-                        at: at
-                    )
-                )
-            }
-            group.addTask {
-                while true {
-                    try Task.checkCancellation()
-                    guard await isCurrent() else { return .stale }
-                    try await Task.sleep(for: .milliseconds(1))
-                }
-            }
-
-            do {
-                guard let first = try await group.next() else { throw CancellationError() }
-                group.cancelAll()
-                switch first {
-                case .persisted(let turn):
-                    return turn
-                case .stale:
-                    throw CancellationError()
-                }
-            } catch {
-                group.cancelAll()
-                throw error
-            }
-        }
+        _ = try await appendTurn(captureID, role, text, at, isCurrent, canCommit)
     }
 
     private func turn(for event: AssistantTurnEvent) -> (MemoryTurn.Role, String) {

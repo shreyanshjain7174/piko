@@ -68,17 +68,20 @@ final class AppComposition {
     static func isolatedForTests(historyPath: URL, decider: any AssistantDeciding = ModelDecider(),
                                  suggestionsContainer: URL? = nil,
                                  writer: PublishingMemory.Writer? = nil,
-                                 harness: ToolHarness? = nil) throws -> AppComposition {
+                                 harness: ToolHarness? = nil,
+                                 turnAppendAfterInsert: (@Sendable () -> Void)? = nil) throws -> AppComposition {
         let container = suggestionsContainer ?? historyPath.appendingPathExtension("suggestions")
         try FileManager.default.createDirectory(at: container, withIntermediateDirectories: true)
         return try AppComposition(historyPath: historyPath, decider: decider,
-                                  suggestionsContainer: container, writer: writer, harness: harness)
+                                  suggestionsContainer: container, writer: writer, harness: harness,
+                                  turnAppendAfterInsert: turnAppendAfterInsert)
     }
     #endif
 
     private init(historyPath: URL? = nil, decider: any AssistantDeciding = ModelDecider(),
                  suggestionsContainer: URL? = nil, writer: PublishingMemory.Writer? = nil,
-                 harness: ToolHarness? = nil) throws {
+                 harness: ToolHarness? = nil,
+                 turnAppendAfterInsert: (@Sendable () -> Void)? = nil) throws {
         self.decider = decider
         self.testHarness = harness
         guard let channel = DarwinChannel() else { throw PikoError.sharedContainerUnavailable }
@@ -110,19 +113,25 @@ final class AppComposition {
         self.brain = brain
 
         let sqlite = try SQLiteMemory(path: historyPath ?? Self.historyURL())
-        let publisher = try PublishingMemory(sqlite, suggestionsContainer: suggestionsContainer, writer: writer)
+        let publisher = try PublishingMemory(
+            sqlite,
+            suggestionsContainer: suggestionsContainer,
+            writer: writer,
+            appendAfterInsert: turnAppendAfterInsert
+        )
         publishingMemory = publisher
         let memory: any Memory = publisher
         self.memory = memory
         turnRecorder = AssistantTurnRecorder(
             memory: publisher,
-            appendTurn: { session, role, text, at, isCurrent in
+            appendTurn: { session, role, text, at, isCurrent, canCommit in
                 try await publisher.appendTurn(
                     session: session,
                     role: role,
                     text: text,
                     at: at,
-                    isCurrent: isCurrent
+                    isCurrent: isCurrent,
+                    canCommit: canCommit
                 )
             }
         )

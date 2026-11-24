@@ -306,3 +306,67 @@ func cancelledAppendDoesNotCommit() async throws {
     #expect(turns.map(\.role) == [.user])
 }
 
+@Test("Conditional append rolls back an inserted turn when cancelled before commit")
+func conditionalAppendRollsBackBeforeCommit() async throws {
+    let path = temporaryDatabaseURL()
+    defer { try? FileManager.default.removeItem(at: path) }
+    let memory = try SQLiteMemory(path: path)
+    let capture = CaptureResult(raw: "pending", shipped: "pending")
+    await memory.record(capture)
+    let gate = SQLiteAppendCommitGate()
+    let task = Task {
+        try await memory.appendTurn(
+            session: capture.id,
+            role: .assistant,
+            text: "late",
+            at: .now,
+            afterInsert: { gate.pause() }
+        )
+    }
+    await gate.waitUntilArrived()
+    task.cancel()
+    gate.release()
+
+    do {
+        _ = try await task.value
+        Issue.record("Expected cancellation before commit")
+    } catch is CancellationError {}
+    #expect(try await memory.turns(in: capture.id, limit: 10).map(\.role) == [.user])
+}
+
+private final class SQLiteAppendCommitGate: @unchecked Sendable {
+    private let condition = NSCondition()
+    private var didArrive = false
+    private var shouldRelease = false
+    private var observer: CheckedContinuation<Void, Never>?
+
+    func pause() {
+        condition.lock()
+        didArrive = true
+        observer?.resume()
+        observer = nil
+        while !shouldRelease { condition.wait() }
+        condition.unlock()
+    }
+
+    func waitUntilArrived() async {
+        await withCheckedContinuation { continuation in
+            condition.lock()
+            if didArrive {
+                condition.unlock()
+                continuation.resume()
+            } else {
+                observer = continuation
+                condition.unlock()
+            }
+        }
+    }
+
+    func release() {
+        condition.lock()
+        shouldRelease = true
+        condition.broadcast()
+        condition.unlock()
+    }
+}
+

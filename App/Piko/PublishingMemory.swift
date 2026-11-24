@@ -8,6 +8,7 @@ actor PublishingMemory: Memory {
     typealias Writer = @Sendable (SuggestionSnapshot) throws -> Void
     private let underlying: SQLiteMemory
     private let writer: Writer
+    private let appendAfterInsert: (@Sendable () -> Void)?
     private let snapshotStore: SuggestionSnapshotStore
     private var recentFacts: [String: MemoryFact] = [:]
     private var tail: Task<Void, Never>?
@@ -15,8 +16,10 @@ actor PublishingMemory: Memory {
     private var onPublishFailure: @Sendable (String) -> Void
 
     init(_ underlying: SQLiteMemory, suggestionsContainer: URL? = nil,
-         writer: Writer? = nil, onPublishFailure: @escaping @Sendable (String) -> Void = { _ in }) throws {
+         writer: Writer? = nil, onPublishFailure: @escaping @Sendable (String) -> Void = { _ in },
+         appendAfterInsert: (@Sendable () -> Void)? = nil) throws {
         self.underlying = underlying
+        self.appendAfterInsert = appendAfterInsert
         let store: SuggestionSnapshotStore
         if let suggestionsContainer { store = SuggestionSnapshotStore(containerURL: suggestionsContainer) }
         else {
@@ -83,16 +86,15 @@ actor PublishingMemory: Memory {
     func delete(_ id: UUID) async { await underlying.delete(id) }
     func appendTurn(session: UUID, role: MemoryTurn.Role, text: String, at: Date) async throws -> MemoryTurn {
         try Task.checkCancellation()
-        let turn = try await underlying.appendTurn(session: session, role: role, text: text, at: at)
-        try Task.checkCancellation()
-        return turn
+        return try await underlying.appendTurn(session: session, role: role, text: text, at: at)
     }
     func appendTurn(
         session: UUID,
         role: MemoryTurn.Role,
         text: String,
         at: Date,
-        isCurrent: @escaping @Sendable () async -> Bool
+        isCurrent: @escaping @Sendable () async -> Bool,
+        canCommit: @escaping @Sendable () -> Bool
     ) async throws -> MemoryTurn {
         try Task.checkCancellation()
         guard await isCurrent() else { throw CancellationError() }
@@ -101,7 +103,9 @@ actor PublishingMemory: Memory {
             role: role,
             text: text,
             at: at,
-            isCurrent: isCurrent
+            isCurrent: isCurrent,
+            canCommit: canCommit,
+            afterInsert: appendAfterInsert
         )
     }
     func captureTurn(forCapture id: UUID) async throws -> MemoryTurn { try await underlying.captureTurn(forCapture: id) }

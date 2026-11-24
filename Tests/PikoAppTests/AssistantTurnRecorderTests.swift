@@ -313,7 +313,19 @@ struct AssistantTurnRecorderTests {
         let gate = RecorderAppendGate()
         let validity = RecorderValidity()
         let memory = RecorderAppendGatedMemory(underlying: underlying, gate: gate)
-        let recorder = AssistantTurnRecorder(memory: memory)
+        let recorder = AssistantTurnRecorder(
+            memory: memory,
+            appendTurn: { session, role, text, at, isCurrent, canCommit in
+                try await memory.appendTurn(
+                    session: session,
+                    role: role,
+                    text: text,
+                    at: at,
+                    isCurrent: isCurrent,
+                    canCommit: canCommit
+                )
+            }
+        )
         let task = Task {
             try await recorder.record(
                 .answer("Late append"),
@@ -491,6 +503,24 @@ private actor RecorderAppendGatedMemory: Memory {
                     at: Date) async throws -> MemoryTurn {
         await gate.pause()
         return try await underlying.appendTurn(session: session, role: role, text: text, at: at)
+    }
+    func appendTurn(
+        session: UUID,
+        role: MemoryTurn.Role,
+        text: String,
+        at: Date,
+        isCurrent: @escaping @Sendable () async -> Bool,
+        canCommit: @escaping @Sendable () -> Bool
+    ) async throws -> MemoryTurn {
+        await gate.pause()
+        return try await underlying.appendTurn(
+            session: session,
+            role: role,
+            text: text,
+            at: at,
+            isCurrent: isCurrent,
+            canCommit: canCommit
+        )
     }
     func captureTurn(forCapture id: UUID) async throws -> MemoryTurn {
         try await underlying.captureTurn(forCapture: id)

@@ -55,6 +55,42 @@ private actor SessionDecisionGate {
     }
 }
 
+private final class SessionAppendCommitGate: @unchecked Sendable {
+    private let condition = NSCondition()
+    private var didArrive = false
+    private var shouldRelease = false
+    private var observer: CheckedContinuation<Void, Never>?
+
+    func pause() {
+        condition.lock()
+        didArrive = true
+        observer?.resume()
+        observer = nil
+        while !shouldRelease { condition.wait() }
+        condition.unlock()
+    }
+
+    func waitUntilArrived() async {
+        await withCheckedContinuation { continuation in
+            condition.lock()
+            if didArrive {
+                condition.unlock()
+                continuation.resume()
+            } else {
+                observer = continuation
+                condition.unlock()
+            }
+        }
+    }
+
+    func release() {
+        condition.lock()
+        shouldRelease = true
+        condition.broadcast()
+        condition.unlock()
+    }
+}
+
 private actor StaleSessionDecider: AssistantDeciding {
     private let gate: SessionDecisionGate
     private var calls = 0
@@ -170,14 +206,19 @@ private final class SessionRawDatabase {
 @Suite("Native Home session turn persistence", .serialized)
 @MainActor
 struct SessionTurnPersistenceTests {
-    private func fixture(_ decider: any AssistantDeciding, harness: ToolHarness? = nil)
+    private func fixture(
+        _ decider: any AssistantDeciding,
+        harness: ToolHarness? = nil,
+        turnAppendAfterInsert: (@Sendable () -> Void)? = nil
+    )
         throws -> (URL, AppComposition, HomeViewModel) {
         let path = FileManager.default.temporaryDirectory
             .appendingPathComponent(UUID().uuidString + ".session-turns.sqlite")
         let app = try AppComposition.isolatedForTests(
             historyPath: path,
             decider: decider,
-            harness: harness
+            harness: harness,
+            turnAppendAfterInsert: turnAppendAfterInsert
         )
         return (path, app, HomeViewModel(app: app))
     }
@@ -365,6 +406,49 @@ struct SessionTurnPersistenceTests {
         let late = try await app.memory.turns(in: stale.id, limit: 20)
             .filter { $0.role == .assistant || $0.role == .tool }
         #expect(late.isEmpty)
+    }
+
+    @Test(arguments: ["stop", "dismissal", "background", "quiet"])
+    func realAppAppendCancelsAndRollsBackBeforeCommit(_ event: String) async throws {
+        let decisions = SessionDecisionFixture([
+            .init(decision: .answer("Visible but not committed"), source: .model),
+        ])
+        let appendGate = SessionAppendCommitGate()
+        let (path, app, model) = try fixture(
+            SessionFixtureDecider(fixture: decisions),
+            turnAppendAfterInsert: { appendGate.pause() }
+        )
+        defer { clean(path) }
+        model.setQuietMode(false)
+        model.setCompanionActive(true)
+        defer { model.setCompanionActive(false) }
+
+        let task = Task {
+            await model.submitTypedRequest("Persist through the real app chain")
+        }
+        await appendGate.waitUntilArrived()
+        #expect(model.assistant == .answer("Visible but not committed"))
+        switch event {
+        case "stop":
+            app.onStopRequested?()
+        case "dismissal":
+            model.dismissAssistant()
+        case "background":
+            model.setCompanionActive(false)
+        default:
+            model.setQuietMode(true)
+        }
+        appendGate.release()
+        #expect(await task.value == false)
+        #expect(model.assistant == nil)
+        #expect(model.engineCaption == nil)
+
+        let capture = try await self.capture(
+            "Persist through the real app chain",
+            in: app.memory
+        )
+        #expect(try await app.memory.turns(in: capture.id, limit: 10)
+            .filter { $0.role == .assistant || $0.role == .tool }.isEmpty)
     }
 
     @Test(arguments: ["dismissal", "background", "quiet"])
@@ -579,6 +663,56 @@ struct SessionTurnPersistenceTests {
         #expect(await cancelled.value == false)
         #expect(model.assistant == nil)
         #expect(model.engineCaption == nil)
+    }
+
+    @Test
+    func cancelledVisibleProposalCannotRunAfterLaterYes() async throws {
+        let ledger = SessionToolLedger()
+        let tool = SessionTransitionTool(
+            descriptor: .init(
+                name: "fixture.confirmed",
+                summary: "Confirmed fixture action",
+                risk: .external
+            ),
+            runBlock: { call in
+                await ledger.add(call.text)
+                return "Ran \(call.text)"
+            }
+        )
+        let decisions = SessionDecisionFixture([
+            .init(
+                decision: .act([ToolCall(tool: "fixture.confirmed", text: "must not run")]),
+                source: .model
+            ),
+            .init(decision: .unknown("New request only"), source: .model),
+        ])
+        let (path, app, model) = try fixture(
+            SessionFixtureDecider(fixture: decisions),
+            harness: ToolHarness(tools: [tool])
+        )
+        defer { clean(path) }
+        let gate = SessionDecisionGate()
+        model.pauseBeforeRecordingForTests = { await gate.pause() }
+        let pending = Task { await model.submitTypedRequest("Do the confirmed action") }
+        await gate.arrived()
+        guard case .proposed = model.assistant else {
+            Issue.record("Expected the confirmation to be visible")
+            return
+        }
+        pending.cancel()
+        await gate.release()
+        #expect(await pending.value == false)
+        model.pauseBeforeRecordingForTests = nil
+        #expect(model.assistant == nil)
+
+        #expect(await model.submitTypedRequest("yes"))
+        #expect(await ledger.ran.isEmpty)
+        #expect(model.assistant == .answer("New request only"))
+        let captures = await app.memory.search("Do the confirmed action", limit: 10)
+        #expect(captures.count == 1)
+        let capture = try #require(captures.first)
+        #expect(try await app.memory.turns(in: capture.id, limit: 20)
+            .filter { $0.role == .tool }.isEmpty)
     }
 
     @Test
