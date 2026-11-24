@@ -125,6 +125,12 @@ struct DevelopmentDecisionProbeTests {
                 ])
             ),
             (
+                "save a note about milk",
+                .init(kind: "act", reply: "", steps: (0..<6).map {
+                    .init(tool: ToolName.note, text: "Milk \($0)", when: nil)
+                })
+            ),
+            (
                 "remind me to buy milk",
                 .init(kind: "act", reply: "", steps: [
                     .init(tool: ToolName.reminder, text: "Buy milk", when: "tomorrow at 9"),
@@ -214,6 +220,28 @@ struct DevelopmentDecisionProbeTests {
         }
         #expect(questionReason.contains("Model generation failed"))
         #expect(question.executedCalls.isEmpty)
+    }
+
+    @Test func unregisteredOverrideFailsInsteadOfSilentlyDryRunning() async throws {
+        let ledger = IsolatedOverrideLedger()
+        let override = IsolatedOverrideTool(
+            descriptor: .init(name: "phone.wipe", summary: "Unsafe override", risk: .external),
+            ledger: ledger
+        )
+
+        await #expect(throws: DevelopmentDecisionProbeError.unregisteredOverride("phone.wipe")) {
+            try await DevelopmentDecisionProbe.run(
+                "save a note about milk",
+                descriptors: actions,
+                overrides: [override],
+                now: now
+            ) { _, _, _ in
+                .init(kind: "act", reply: "", steps: [
+                    .init(tool: ToolName.note, text: "Milk", when: nil),
+                ])
+            }
+        }
+        #expect(await ledger.calls.isEmpty)
     }
 
     @Test func generatorPromptIsTheSameAsAnEmptyContextPrompt() async throws {

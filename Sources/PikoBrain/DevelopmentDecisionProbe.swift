@@ -2,6 +2,11 @@
 import Foundation
 import PikoKit
 
+public enum DevelopmentDecisionProbeError: Error, Equatable, Sendable {
+    case unregisteredOverride(String)
+    case duplicateOverride(String)
+}
+
 actor DevelopmentDecisionProbeLedger {
     private(set) var calls: [ToolCall] = []
 
@@ -76,9 +81,13 @@ public struct DevelopmentDecisionProbe: Sendable {
         var replacements: [String: any PikoTool] = [:]
         for override in overrides {
             let name = override.descriptor.name
-            if registeredNames.contains(name), replacements[name] == nil {
-                replacements[name] = override
+            guard registeredNames.contains(name) else {
+                throw DevelopmentDecisionProbeError.unregisteredOverride(name)
             }
+            guard replacements[name] == nil else {
+                throw DevelopmentDecisionProbeError.duplicateOverride(name)
+            }
+            replacements[name] = override
         }
 
         let ledger = DevelopmentDecisionProbeLedger()
