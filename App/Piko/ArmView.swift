@@ -78,6 +78,8 @@ final class HomeViewModel: ObservableObject {
     private var usesVoiceFollowUp = true
     private var responseID = UUID()
     private var responseTask: Task<Void, Never>?
+    private var proposalTask: Task<Void, Never>?
+    private var proposalTaskID: UUID?
     private var captureStartupTask: Task<Void, Never>?
     private var captureStartupID = UUID()
     private var celebrationTask: Task<Void, Never>?
@@ -90,6 +92,7 @@ final class HomeViewModel: ObservableObject {
     var suppressAutomaticCaptureForTests = false
     var celebrationDuration: Duration? = .milliseconds(1600)
     var pauseTypedRequestBeforeRouteForTests: (@MainActor () async -> Void)?
+    var pauseBeforeRecordingForTests: (@MainActor () async -> Void)?
     #endif
     private struct Clarification {
         let original: String
@@ -156,6 +159,7 @@ final class HomeViewModel: ObservableObject {
             self.voiceSession.end()
             self.clarification = nil
             self.proposalCard = nil
+            self.cancelProposalWork()
             self.actionSession = nil
             self.actionCaptureID = nil
             self.actionRequest = nil
@@ -166,8 +170,10 @@ final class HomeViewModel: ObservableObject {
             self.responseTask = nil
             if self.isExecutingTools {
                 self.notice = "The approved action may finish after Stop. Check its destination before retrying."
-                self.assistant = nil
-                self.engineCaption = nil
+                if case .done = self.assistant { } else {
+                    self.assistant = nil
+                    self.engineCaption = nil
+                }
                 self.speaker.stop()
                 return
             }
@@ -207,6 +213,7 @@ final class HomeViewModel: ObservableObject {
             voiceSession.end()
             clarification = nil
             proposalCard = nil
+            cancelProposalWork()
             if case .contextProposals = assistant { assistant = nil }
             responseID = UUID()
             responseTask?.cancel()
@@ -216,8 +223,10 @@ final class HomeViewModel: ObservableObject {
                 actionRequest = nil
                 actionSession = nil
                 actionCaptureID = nil
-                assistant = nil
-                engineCaption = nil
+                if case .done = assistant { } else {
+                    assistant = nil
+                    engineCaption = nil
+                }
                 notice = "The approved action may finish while Piko is inactive. Check its destination before retrying."
             } else {
                 conversation = Conversation()
@@ -294,6 +303,7 @@ final class HomeViewModel: ObservableObject {
             usesVoiceFollowUp = false
             voiceSession.end()
             clarification = nil
+            cancelProposalWork()
             responseID = UUID()
             responseTask?.cancel()
             responseTask = nil
@@ -302,8 +312,10 @@ final class HomeViewModel: ObservableObject {
                 actionRequest = nil
                 actionSession = nil
                 actionCaptureID = nil
-                assistant = nil
-                engineCaption = nil
+                if case .done = assistant { } else {
+                    assistant = nil
+                    engineCaption = nil
+                }
                 notice = "The approved action may finish while Piko is inactive. Check its destination before retrying."
             } else {
                 conversation = Conversation()
@@ -376,6 +388,7 @@ final class HomeViewModel: ObservableObject {
         followUpPolicy.beginVoiceTurn()
         usesVoiceFollowUp = true
         voiceSession.begin()
+        cancelProposalWork()
         proposalCard = nil
         if case .contextProposals = assistant { assistant = nil }
         clarification = nil
@@ -414,8 +427,8 @@ final class HomeViewModel: ObservableObject {
                 if let pause = pauseTypedRequestBeforeRouteForTests {
                     await pause()
                     guard responseID == requestID, !Task.isCancelled else {
-                        if responseID == requestID, assistant == .thinking {
-                            assistant = proposalCard.map(AssistantState.contextProposals)
+                        if responseID == requestID {
+                            clearVisibleState()
                         }
                         return false
                     }
@@ -423,16 +436,16 @@ final class HomeViewModel: ObservableObject {
                 #endif
                 let route = await app.brain.route(request)
                 guard responseID == requestID, !Task.isCancelled else {
-                    if responseID == requestID, assistant == .thinking {
-                        assistant = proposalCard.map(AssistantState.contextProposals)
+                    if responseID == requestID {
+                        clearVisibleState()
                     }
                     return false
                 }
                 let result = CaptureResult(raw: request, shipped: request, route: route)
                 await app.memory.record(result)
                 guard responseID == requestID, !Task.isCancelled else {
-                    if responseID == requestID, assistant == .thinking {
-                        assistant = proposalCard.map(AssistantState.contextProposals)
+                    if responseID == requestID {
+                        clearVisibleState()
                     }
                     return false
                 }
@@ -440,8 +453,8 @@ final class HomeViewModel: ObservableObject {
                 await saveProposalCard(card.id, requestID: requestID,
                                        captureID: result.id, userText: request)
                 let completed = responseID == requestID && !Task.isCancelled
-                if !completed, responseID == requestID, assistant == .thinking {
-                    assistant = proposalCard.map(AssistantState.contextProposals)
+                if !completed, responseID == requestID {
+                    clearVisibleState()
                 }
                 return completed
             }
@@ -469,9 +482,8 @@ final class HomeViewModel: ObservableObject {
         if let pause = pauseTypedRequestBeforeRouteForTests {
             await pause()
             guard responseID == typedRequestID, !Task.isCancelled else {
-                if responseID == typedRequestID, assistant == .thinking {
-                    assistant = nil
-                    engineCaption = nil
+                if responseID == typedRequestID {
+                    clearVisibleState()
                 }
                 return false
             }
@@ -479,23 +491,33 @@ final class HomeViewModel: ObservableObject {
         #endif
         let route = await app.brain.route(request)
         guard responseID == typedRequestID, !Task.isCancelled else {
-            if responseID == typedRequestID, assistant == .thinking {
-                assistant = nil
-                engineCaption = nil
+            if responseID == typedRequestID {
+                clearVisibleState()
             }
             return false
         }
         let result = CaptureResult(raw: request, shipped: request, route: route)
         await app.memory.record(result)
         guard responseID == typedRequestID, !Task.isCancelled else {
-            if responseID == typedRequestID, assistant == .thinking {
-                assistant = nil
-                engineCaption = nil
+            if responseID == typedRequestID {
+                clearVisibleState()
             }
             return false
         }
         text = request
         return await respond(to: result, voiceFollowUp: false)
+    }
+
+    private func clearVisibleState() {
+        assistant = nil
+        engineCaption = nil
+    }
+
+    private func clearCancelledTransitionState() {
+        guard case .done = assistant else {
+            clearVisibleState()
+            return
+        }
     }
 
     func refresh() {
@@ -695,6 +717,7 @@ final class HomeViewModel: ObservableObject {
         voiceSession.end()
         clarification = nil
         proposalCard = nil
+        cancelProposalWork()
         if case .contextProposals = assistant { assistant = nil }
         responseID = UUID()
         responseTask?.cancel()
@@ -704,8 +727,10 @@ final class HomeViewModel: ObservableObject {
         actionSession = nil
         actionCaptureID = nil
         if isExecutingTools {
-            assistant = nil
-            engineCaption = nil
+            if case .done = assistant { } else {
+                assistant = nil
+                engineCaption = nil
+            }
             notice = "The approved action may finish after Piko stops. Check its destination before retrying."
         }
         captureStartupTask?.cancel()
@@ -758,9 +783,8 @@ final class HomeViewModel: ObservableObject {
         let completed = responseID == requestID && !Task.isCancelled
         if responseID == requestID {
             responseTask = nil
-            if !completed, assistant == .thinking {
-                assistant = nil
-                engineCaption = nil
+            if !completed {
+                clearCancelledTransitionState()
             }
         }
         return completed
@@ -783,6 +807,16 @@ final class HomeViewModel: ObservableObject {
         } else {
             guard responseID == transitionID, !Task.isCancelled else { return false }
         }
+        #if DEBUG
+        if let pause = pauseBeforeRecordingForTests {
+            await pause()
+            if let requestID {
+                guard isCurrent(requestID, session: session) else { return false }
+            } else {
+                guard responseID == transitionID, !Task.isCancelled else { return false }
+            }
+        }
+        #endif
         do {
             try await app.turnRecorder.record(
                 event,
@@ -955,12 +989,12 @@ final class HomeViewModel: ObservableObject {
                     return
                 }
                 if Self.isCardNo(result.shipped) || FollowUpPolicy.isClosing(result.shipped) {
-                    dismissProposalCard(pendingCard.id)
+                    dismissProposalCard(pendingCard.id, invalidateTransition: false)
                     await finishTurn(requestID: requestID)
                     return
                 }
             }
-            dismissProposalCard(pendingCard.id)
+            dismissProposalCard(pendingCard.id, invalidateTransition: false)
         }
         if wasWaiting {
             conversation = Conversation()
@@ -1389,14 +1423,64 @@ final class HomeViewModel: ObservableObject {
         ["no", "no thanks", "cancel", "not now", "dismiss"].contains(cardAnswer(text))
     }
 
-    func dismissProposalCard(_ id: UUID) {
+    func dismissProposalCard(_ id: UUID, invalidateTransition: Bool = true) {
         guard proposalCard?.id == id else { return }
+        if invalidateTransition {
+            responseID = UUID()
+            responseTask?.cancel()
+            responseTask = nil
+            cancelProposalWork()
+            followUpPolicy.endVoiceTurn()
+            usesVoiceFollowUp = false
+            voiceSession.end()
+        }
         proposalCard = nil
         if case .contextProposals = assistant { assistant = nil; engineCaption = nil }
     }
 
+    private func cancelProposalWork() {
+        proposalTask?.cancel()
+        proposalTask = nil
+        proposalTaskID = nil
+    }
+
+    private func trackProposalWork(_ operation: @escaping @MainActor () async -> Void) async {
+        cancelProposalWork()
+        let id = UUID()
+        let task = Task { @MainActor in await operation() }
+        proposalTaskID = id
+        proposalTask = task
+        await withTaskCancellationHandler {
+            await task.value
+        } onCancel: {
+            task.cancel()
+        }
+        if proposalTaskID == id {
+            proposalTask = nil
+            proposalTaskID = nil
+        }
+    }
+
     func saveProposalCard(_ id: UUID, voice: Bool = false, requestID: UUID? = nil,
                           captureID: UUID? = nil, userText: String? = nil) async {
+        await trackProposalWork { [weak self] in
+            await self?.performSaveProposalCard(
+                id,
+                voice: voice,
+                requestID: requestID,
+                captureID: captureID,
+                userText: userText
+            )
+        }
+    }
+
+    private func performSaveProposalCard(
+        _ id: UUID,
+        voice: Bool,
+        requestID: UUID?,
+        captureID: UUID?,
+        userText: String?
+    ) async {
         guard let card = proposalCard, card.id == id else { return }
         let transitionID = requestID ?? responseID
         for item in card.items where item.status == .pending {
@@ -1420,7 +1504,7 @@ final class HomeViewModel: ObservableObject {
                        changed > 0 ? "Review \(changed) changes on the card." : nil]
             .compactMap { $0 }.joined(separator: " ")
         if !updated.items.contains(where: { $0.status == .pending || $0.status == .conflict }) {
-            dismissProposalCard(id)
+            dismissProposalCard(id, invalidateTransition: false)
             assistant = .answer(message)
             recordExchange(
                 user: userText ?? updated.items.map { $0.proposal.sourceTurn.text }
@@ -1457,11 +1541,19 @@ final class HomeViewModel: ObservableObject {
     }
 
     func saveProposal(_ id: UUID, row: UUID) async {
-        await applyProposal(id, row: row, resolution: nil, requestID: nil, captureID: nil)
+        await trackProposalWork { [weak self] in
+            await self?.applyProposal(
+                id, row: row, resolution: nil, requestID: nil, captureID: nil
+            )
+        }
     }
 
     func resolveProposal(_ id: UUID, row: UUID, decision: ContextOrganizer.Resolution) async {
-        await applyProposal(id, row: row, resolution: decision, requestID: nil, captureID: nil)
+        await trackProposalWork { [weak self] in
+            await self?.applyProposal(
+                id, row: row, resolution: decision, requestID: nil, captureID: nil
+            )
+        }
     }
 
     private func applyProposal(_ id: UUID, row: UUID,
@@ -1707,6 +1799,13 @@ final class HomeViewModel: ObservableObject {
 
     func dismissAssistant(engaged: Bool = false) {
         let wasExecutingTools = isExecutingTools
+        let completedActionWasVisible: Bool
+        if case .done = assistant {
+            completedActionWasVisible = true
+        } else {
+            completedActionWasVisible = false
+        }
+        cancelProposalWork()
         if let assistant {
             switch assistant {
             case .answer, .personalAnswer, .done:
@@ -1730,8 +1829,12 @@ final class HomeViewModel: ObservableObject {
         speaker.stop()
         conversation = Conversation()
         proposalCard = nil
-        assistant = nil
-        engineCaption = nil
+        if wasExecutingTools && completedActionWasVisible {
+            // The external result crossed its completion boundary before cancellation.
+        } else {
+            assistant = nil
+            engineCaption = nil
+        }
         if wasExecutingTools {
             notice = "The approved action may finish after dismissal. Check its destination before retrying."
         }

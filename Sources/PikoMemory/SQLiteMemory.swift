@@ -27,7 +27,27 @@ public actor SQLiteMemory: Memory {
         await store.search(query, limit: limit)
     }
     public func appendTurn(session: UUID, role: MemoryTurn.Role, text: String, at: Date) async throws -> MemoryTurn {
-        try await store.appendTurn(session: session, role: role, text: text, at: at)
+        try Task.checkCancellation()
+        let turn = try await store.appendTurn(session: session, role: role, text: text, at: at)
+        try Task.checkCancellation()
+        return turn
+    }
+    public func appendTurn(
+        session: UUID,
+        role: MemoryTurn.Role,
+        text: String,
+        at: Date,
+        isCurrent: @escaping @Sendable () async -> Bool
+    ) async throws -> MemoryTurn {
+        try Task.checkCancellation()
+        guard await isCurrent() else { throw CancellationError() }
+        return try await store.appendTurn(
+            session: session,
+            role: role,
+            text: text,
+            at: at,
+            isCurrent: isCurrent
+        )
     }
     public func captureTurn(forCapture id: UUID) async throws -> MemoryTurn {
         try await store.captureTurn(forCapture: id)

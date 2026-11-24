@@ -82,7 +82,27 @@ actor PublishingMemory: Memory {
     func search(_ query: String, limit: Int) async -> [CaptureResult] { await underlying.search(query, limit: limit) }
     func delete(_ id: UUID) async { await underlying.delete(id) }
     func appendTurn(session: UUID, role: MemoryTurn.Role, text: String, at: Date) async throws -> MemoryTurn {
-        try await underlying.appendTurn(session: session, role: role, text: text, at: at)
+        try Task.checkCancellation()
+        let turn = try await underlying.appendTurn(session: session, role: role, text: text, at: at)
+        try Task.checkCancellation()
+        return turn
+    }
+    func appendTurn(
+        session: UUID,
+        role: MemoryTurn.Role,
+        text: String,
+        at: Date,
+        isCurrent: @escaping @Sendable () async -> Bool
+    ) async throws -> MemoryTurn {
+        try Task.checkCancellation()
+        guard await isCurrent() else { throw CancellationError() }
+        return try await underlying.appendTurn(
+            session: session,
+            role: role,
+            text: text,
+            at: at,
+            isCurrent: isCurrent
+        )
     }
     func captureTurn(forCapture id: UUID) async throws -> MemoryTurn { try await underlying.captureTurn(forCapture: id) }
     func turn(lsn: Int64) async throws -> MemoryTurn? { try await underlying.turn(lsn: lsn) }

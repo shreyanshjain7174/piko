@@ -420,6 +420,81 @@ struct SessionTurnPersistenceTests {
         #expect(persisted.isEmpty)
     }
 
+    @Test(arguments: ["dismissal", "background", "quiet"])
+    func completedVisibleActionSurvivesCancellationWithoutALateReceipt(_ event: String) async throws {
+        let decisions = SessionDecisionFixture([
+            .init(
+                decision: .act([ToolCall(tool: ToolName.note, text: "Keep the action")]),
+                source: .model
+            ),
+        ])
+        let (path, app, model) = try fixture(SessionFixtureDecider(fixture: decisions))
+        defer { clean(path) }
+        model.setQuietMode(false)
+        model.setCompanionActive(true)
+        let gate = SessionDecisionGate()
+        model.pauseBeforeRecordingForTests = { await gate.pause() }
+        let task = Task { await model.submitTypedRequest("Save the action") }
+        await gate.arrived()
+        guard case .done(let visible) = model.assistant else {
+            Issue.record("Expected the completed visible action before cancellation")
+            return
+        }
+        #expect(visible.count == 1)
+
+        switch event {
+        case "dismissal":
+            model.dismissAssistant()
+        case "background":
+            model.setCompanionActive(false)
+        default:
+            model.setQuietMode(true)
+        }
+        await gate.release()
+        _ = await task.value
+        model.pauseBeforeRecordingForTests = nil
+
+        guard case .done(let retained) = model.assistant else {
+            Issue.record("Cancellation erased an already completed action result")
+            return
+        }
+        #expect(retained == visible)
+        #expect(await app.items.items(kind: .note, limit: 10).contains { $0.text == "Keep the action" })
+        let capture = try await self.capture("Save the action", in: app.memory)
+        #expect(try await app.memory.turns(in: capture.id, limit: 20)
+            .filter { $0.role == .tool }.isEmpty)
+    }
+
+    @Test
+    func directProposalDismissalDuringReceiptAppendInvalidatesTheTransition() async throws {
+        let (path, app, model) = try fixture(
+            SessionFixtureDecider(fixture: SessionDecisionFixture([]))
+        )
+        defer { clean(path) }
+        #expect(await model.submitTypedRequest("Riya's usual is tea"))
+        guard case .contextProposals(let card) = model.assistant,
+              let row = card.items.first else {
+            Issue.record("Expected a pending E1 proposal")
+            return
+        }
+        let gate = SessionDecisionGate()
+        model.pauseBeforeRecordingForTests = { await gate.pause() }
+        let save = Task {
+            await model.saveProposal(card.id, row: row.id)
+        }
+        await gate.arrived()
+        model.dismissProposalCard(card.id)
+        await gate.release()
+        await save.value
+        model.pauseBeforeRecordingForTests = nil
+
+        #expect(model.assistant == nil)
+        let capture = try await self.capture("Riya's usual is tea", in: app.memory)
+        let persisted = try await app.memory.turns(in: capture.id, limit: 20)
+            .filter { $0.role == .tool }
+        #expect(persisted.isEmpty)
+    }
+
     @Test
     func doubleTypedE1ConfirmationIsExclusive() async throws {
         let (path, app, model) = try fixture(
@@ -464,6 +539,69 @@ struct SessionTurnPersistenceTests {
         #expect(model.assistant == nil)
         #expect(model.engineCaption == nil)
         #expect(!model.isBusy)
+    }
+
+    @Test(arguments: ["answer", "proposed"])
+    func cancellationAfterVisibleTransitionClearsOnlyOwnedState(_ transition: String) async throws {
+        let decisions = SessionDecisionFixture([
+            transition == "answer"
+                ? .init(decision: .answer("Visible answer"), source: .model)
+                : .init(
+                    decision: .act([
+                        ToolCall(
+                            tool: ToolName.reminder,
+                            text: "Visible proposal",
+                            when: .now,
+                            timeKnown: true
+                        ),
+                    ]),
+                    source: .model
+                ),
+        ])
+        let (path, _, model) = try fixture(SessionFixtureDecider(fixture: decisions))
+        defer { clean(path) }
+
+        let gate = SessionDecisionGate()
+        model.pauseBeforeRecordingForTests = { await gate.pause() }
+        let cancelled = Task { await model.submitTypedRequest("Cancel this visible request") }
+        await gate.arrived()
+        if transition == "answer" {
+            #expect(model.assistant == .answer("Visible answer"))
+        } else {
+            guard case .proposed = model.assistant else {
+                Issue.record("Expected a visible proposal")
+                return
+            }
+        }
+        cancelled.cancel()
+        await gate.release()
+
+        #expect(await cancelled.value == false)
+        #expect(model.assistant == nil)
+        #expect(model.engineCaption == nil)
+    }
+
+    @Test
+    func cancelledOlderRequestNeverClearsNewerVisibleAnswer() async throws {
+        let decisions = SessionDecisionFixture([
+            .init(decision: .answer("Older visible answer"), source: .model),
+            .init(decision: .answer("Newer visible answer"), source: .model),
+        ])
+        let (path, _, model) = try fixture(SessionFixtureDecider(fixture: decisions))
+        defer { clean(path) }
+        let gate = SessionDecisionGate()
+        model.pauseBeforeRecordingForTests = { await gate.pause() }
+        let older = Task { await model.submitTypedRequest("Older request") }
+        await gate.arrived()
+        #expect(model.assistant == .answer("Older visible answer"))
+        model.pauseBeforeRecordingForTests = nil
+        older.cancel()
+        let newer = Task { await model.submitTypedRequest("Newer request") }
+        #expect(await newer.value)
+        #expect(model.assistant == .answer("Newer visible answer"))
+        await gate.release()
+        #expect(await older.value == false)
+        #expect(model.assistant == .answer("Newer visible answer"))
     }
 
     @Test

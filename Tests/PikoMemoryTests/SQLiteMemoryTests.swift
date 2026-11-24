@@ -13,6 +13,29 @@ private func temporaryDatabaseURL() -> URL {
     FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".sqlite")
 }
 
+private actor SQLiteAppendGate {
+    private var waiting: CheckedContinuation<Void, Never>?
+    private var observer: CheckedContinuation<Void, Never>?
+    private var hasArrived = false
+
+    func pause() async {
+        hasArrived = true
+        observer?.resume()
+        observer = nil
+        await withCheckedContinuation { waiting = $0 }
+    }
+
+    func arrived() async {
+        if hasArrived { return }
+        await withCheckedContinuation { observer = $0 }
+    }
+
+    func release() {
+        waiting?.resume()
+        waiting = nil
+    }
+}
+
 private func assertRecordAndSearchRoundTrips(_ memory: some Memory) async {
     // Match by id, not full struct equality: createdAt round-trips through
     // timeIntervalSince1970 (REAL storage), which is not guaranteed bit-exact
@@ -252,5 +275,34 @@ func ephemeralDeleteMatches() async {
     await memory.delete(result.id)
 
     #expect(await memory.search("distinctive", limit: 10).isEmpty)
+}
+
+@Test("Cancellation while an append is pending cannot commit a turn")
+func cancelledAppendDoesNotCommit() async throws {
+    let path = temporaryDatabaseURL()
+    defer { try? FileManager.default.removeItem(at: path) }
+    let memory = try SQLiteMemory(path: path)
+    let capture = CaptureResult(raw: "pending", shipped: "pending")
+    await memory.record(capture)
+    let gate = SQLiteAppendGate()
+    let task = Task {
+        await gate.pause()
+        return try await memory.appendTurn(
+            session: capture.id,
+            role: .assistant,
+            text: "late",
+            at: .now
+        )
+    }
+    await gate.arrived()
+    task.cancel()
+    await gate.release()
+
+    do {
+        _ = try await task.value
+        Issue.record("Expected a cancelled append")
+    } catch is CancellationError {}
+    let turns = try await memory.turns(in: capture.id, limit: 10)
+    #expect(turns.map(\.role) == [.user])
 }
 

@@ -114,7 +114,18 @@ final class AppComposition {
         publishingMemory = publisher
         let memory: any Memory = publisher
         self.memory = memory
-        turnRecorder = AssistantTurnRecorder(memory: publisher)
+        turnRecorder = AssistantTurnRecorder(
+            memory: publisher,
+            appendTurn: { session, role, text, at, isCurrent in
+                try await publisher.appendTurn(
+                    session: session,
+                    role: role,
+                    text: text,
+                    at: at,
+                    isCurrent: isCurrent
+                )
+            }
+        )
         self.items = sqlite
         self.captureLaunchRequestStore = CaptureLaunchRequestStore()
 

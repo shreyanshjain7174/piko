@@ -341,7 +341,32 @@ extension SQLiteStore: ItemStore {
 
 extension SQLiteStore {
     public func appendTurn(session: UUID, role: MemoryTurn.Role, text: String, at: Date) async throws -> MemoryTurn {
+        try Task.checkCancellation()
         try MemoryTurn.validate(text: text, at: at)
+        try Task.checkCancellation()
+        try personalStatement("INSERT INTO turns (session,role,text,ts) VALUES (?,?,?,?)") { stmt in
+            try bind(session.uuidString, at: 1, in: stmt)
+            try bind(role.rawValue, at: 2, in: stmt)
+            try bind(text, at: 3, in: stmt)
+            try bind(at.timeIntervalSince1970, at: 4, in: stmt)
+            try stepDone(stmt)
+        }
+        return MemoryTurn(lsn: sqlite3_last_insert_rowid(db), session: session, role: role, text: text, at: at)
+    }
+
+    public func appendTurn(
+        session: UUID,
+        role: MemoryTurn.Role,
+        text: String,
+        at: Date,
+        isCurrent: @escaping @Sendable () async -> Bool
+    ) async throws -> MemoryTurn {
+        try Task.checkCancellation()
+        guard await isCurrent() else { throw CancellationError() }
+        try Task.checkCancellation()
+        try MemoryTurn.validate(text: text, at: at)
+        guard await isCurrent() else { throw CancellationError() }
+        try Task.checkCancellation()
         try personalStatement("INSERT INTO turns (session,role,text,ts) VALUES (?,?,?,?)") { stmt in
             try bind(session.uuidString, at: 1, in: stmt)
             try bind(role.rawValue, at: 2, in: stmt)

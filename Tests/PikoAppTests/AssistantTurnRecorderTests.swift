@@ -291,16 +291,48 @@ struct AssistantTurnRecorderTests {
         }
         await gate.arrived()
 
-        if event == "stop" {
-            task.cancel()
-        } else {
-            await validity.invalidate()
-        }
+        await validity.invalidate()
+        task.cancel()
         await gate.release()
 
         do {
             try await task.value
             Issue.record("Expected the stale receipt to be cancelled")
+        } catch is CancellationError {}
+        #expect(try await underlying.turns(in: capture.id, limit: 10)
+            .filter { $0.role == .assistant || $0.role == .tool }.isEmpty)
+    }
+
+    @Test(arguments: ["stop", "dismissal"])
+    func transitionDuringAppendCannotCommit(_ event: String) async throws {
+        let path = assistantRecorderFixturePath()
+        defer { removeAssistantRecorderFixture(path) }
+        let underlying = try SQLiteMemory(path: path)
+        let capture = CaptureResult(raw: "Wait for append", shipped: "Wait for append")
+        await underlying.record(capture)
+        let gate = RecorderAppendGate()
+        let validity = RecorderValidity()
+        let memory = RecorderAppendGatedMemory(underlying: underlying, gate: gate)
+        let recorder = AssistantTurnRecorder(memory: memory)
+        let task = Task {
+            try await recorder.record(
+                .answer("Late append"),
+                captureID: capture.id,
+                at: .now,
+                isCurrent: { await validity.isCurrent }
+            )
+        }
+        await gate.arrived()
+
+        if event == "stop" {
+            task.cancel()
+        } else {
+            await validity.invalidate()
+        }
+
+        do {
+            try await task.value
+            Issue.record("Expected the append to be cancelled")
         } catch is CancellationError {}
         #expect(try await underlying.turns(in: capture.id, limit: 10)
             .filter { $0.role == .assistant || $0.role == .tool }.isEmpty)
@@ -316,7 +348,11 @@ private actor RecorderLookupGate {
         hasArrived = true
         observer?.resume()
         observer = nil
-        await withCheckedContinuation { waiting = $0 }
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { waiting = $0 }
+        } onCancel: {
+            Task { await self.releaseForCancellation() }
+        }
     }
 
     func arrived() async {
@@ -328,6 +364,10 @@ private actor RecorderLookupGate {
         waiting?.resume()
         waiting = nil
     }
+
+    private func releaseForCancellation() {
+        release()
+    }
 }
 
 private actor RecorderValidity {
@@ -335,6 +375,37 @@ private actor RecorderValidity {
 
     func invalidate() {
         isCurrent = false
+    }
+}
+
+private actor RecorderAppendGate {
+    private var waiting: CheckedContinuation<Void, Never>?
+    private var observer: CheckedContinuation<Void, Never>?
+    private var hasArrived = false
+
+    func pause() async {
+        hasArrived = true
+        observer?.resume()
+        observer = nil
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { waiting = $0 }
+        } onCancel: {
+            Task { await self.releaseForCancellation() }
+        }
+    }
+
+    func arrived() async {
+        if hasArrived { return }
+        await withCheckedContinuation { observer = $0 }
+    }
+
+    func release() {
+        waiting?.resume()
+        waiting = nil
+    }
+
+    private func releaseForCancellation() {
+        release()
     }
 }
 
@@ -363,6 +434,66 @@ private actor RecorderGatedMemory: Memory {
     func captureTurn(forCapture id: UUID) async throws -> MemoryTurn {
         await gate.pause()
         return try await underlying.captureTurn(forCapture: id)
+    }
+    func turn(lsn: Int64) async throws -> MemoryTurn? { try await underlying.turn(lsn: lsn) }
+    func turns(in session: UUID, limit: Int) async throws -> [MemoryTurn] {
+        try await underlying.turns(in: session, limit: limit)
+    }
+    func setFact(_ input: MemoryFactInput, ifLSN: Int64?) async throws -> MemoryFact {
+        try await underlying.setFact(input, ifLSN: ifLSN)
+    }
+    func fact(forKey key: String) async throws -> MemoryFact? {
+        try await underlying.fact(forKey: key)
+    }
+    func facts(matching query: String?, limit: Int) async throws -> [MemoryFact] {
+        try await underlying.facts(matching: query, limit: limit)
+    }
+    func touchFact(forKey key: String, ifLSN: Int64, at: Date) async throws -> MemoryFact {
+        try await underlying.touchFact(forKey: key, ifLSN: ifLSN, at: at)
+    }
+    func forgetFact(forKey key: String, ifLSN: Int64) async throws {
+        try await underlying.forgetFact(forKey: key, ifLSN: ifLSN)
+    }
+    func createEntity(_ entity: MemoryEntity) async throws {
+        try await underlying.createEntity(entity)
+    }
+    func entity(id: String) async throws -> MemoryEntity? {
+        try await underlying.entity(id: id)
+    }
+    func entities(matching query: String?, limit: Int) async throws -> [MemoryEntity] {
+        try await underlying.entities(matching: query, limit: limit)
+    }
+    func forgetEntity(id: String) async throws {
+        try await underlying.forgetEntity(id: id)
+    }
+}
+
+private actor RecorderAppendGatedMemory: Memory {
+    let underlying: SQLiteMemory
+    let gate: RecorderAppendGate
+
+    init(underlying: SQLiteMemory, gate: RecorderAppendGate) {
+        self.underlying = underlying
+        self.gate = gate
+    }
+
+    func record(_ result: CaptureResult) async { await underlying.record(result) }
+    func recordEdit(_ pair: EditPair) async { await underlying.recordEdit(pair) }
+    func lexicon(limit: Int) async -> [String] { await underlying.lexicon(limit: limit) }
+    func nearestEdits(to text: String, limit: Int) async -> [EditPair] {
+        await underlying.nearestEdits(to: text, limit: limit)
+    }
+    func search(_ query: String, limit: Int) async -> [CaptureResult] {
+        await underlying.search(query, limit: limit)
+    }
+    func delete(_ id: UUID) async { await underlying.delete(id) }
+    func appendTurn(session: UUID, role: MemoryTurn.Role, text: String,
+                    at: Date) async throws -> MemoryTurn {
+        await gate.pause()
+        return try await underlying.appendTurn(session: session, role: role, text: text, at: at)
+    }
+    func captureTurn(forCapture id: UUID) async throws -> MemoryTurn {
+        try await underlying.captureTurn(forCapture: id)
     }
     func turn(lsn: Int64) async throws -> MemoryTurn? { try await underlying.turn(lsn: lsn) }
     func turns(in session: UUID, limit: Int) async throws -> [MemoryTurn] {
