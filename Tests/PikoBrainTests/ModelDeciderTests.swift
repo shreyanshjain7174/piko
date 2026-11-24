@@ -375,7 +375,31 @@ private actor DecisionProbe {
         #expect(!built.prompt.contains(String(repeating: "a", count: 241)))
     }
 
-    @Test func offeredToolsAreRegisteredActionsOnlyAndAtMostFive() throws {
+    @Test func phoneActionCatalogPreservesAllSixIncludingShortcutRun() throws {
+        let actions = [
+            ToolDescriptor(name: ToolName.reminder, summary: "Add a to-do to Apple Reminders",
+                           risk: .external),
+            ToolDescriptor(name: ToolName.calendar, summary: "Add an event at a time to the calendar",
+                           risk: .external),
+            ToolDescriptor(name: ToolName.note, summary: "Save an idea or fact as a private note",
+                           risk: .local),
+            ToolDescriptor(name: ToolName.journal,
+                           summary: "Save a feeling or reflection to the private journal", risk: .local),
+            ToolDescriptor(name: ToolName.checkIn, summary: "Schedule a gentle nudge from Piko at a time",
+                           risk: .local),
+            ToolDescriptor(name: ToolName.shortcut,
+                           summary: "Run one of the user's Shortcuts by its name", risk: .external),
+        ]
+
+        let built = try #require(DecisionPrompt.make(
+            "run my gym shortcut", context: .init(), tools: actions))
+        #expect(built.offered == actions)
+        let shortcut = try #require(actions.last)
+        #expect(built.prompt.contains(
+            "- \(String(reflecting: shortcut.name)): \(String(reflecting: shortcut.summary))"))
+    }
+
+    @Test func offeredToolsAreRegisteredActionsOnlyAndDeduplicated() throws {
         let offered = [
             ToolDescriptor(name: ToolName.search, summary: "Read memory", risk: .read),
             ToolDescriptor(name: "memory.fact.set", summary: "Save a fact", risk: .local),
@@ -383,16 +407,18 @@ private actor DecisionProbe {
         ] + [ToolName.reminder, ToolName.calendar, ToolName.note, ToolName.journal,
              ToolName.checkIn, ToolName.shortcut].map {
             ToolDescriptor(name: $0, summary: "Act", risk: .local)
-        }
+        } + [ToolDescriptor(name: "export.send", summary: "Duplicate export", risk: .external)]
         let built = try #require(DecisionPrompt.make("remind me to buy milk", context: .init(), tools: offered))
         #expect(built.offered.map(\.name) == [
             "export.send", ToolName.reminder, ToolName.calendar, ToolName.note, ToolName.journal,
+            ToolName.checkIn, ToolName.shortcut,
         ])
         #expect(!built.prompt.contains("memory.fact.set"))
         #expect(!built.prompt.contains(ToolName.search))
         #expect(built.prompt.contains("export.send"))
-        #expect(!built.prompt.contains(ToolName.checkIn))
-        #expect(!built.prompt.contains(ToolName.shortcut))
+        #expect(!built.prompt.contains("Duplicate export"))
+        #expect(built.prompt.contains(ToolName.checkIn))
+        #expect(built.prompt.contains(ToolName.shortcut))
     }
 
     @Test func oversizedRequestSkipsGenerationAndReportsRuleReason() async throws {

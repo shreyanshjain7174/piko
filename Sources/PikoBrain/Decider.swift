@@ -348,10 +348,10 @@ enum DecisionPrompt {
 
     private static func actionTools(_ tools: [ToolDescriptor]) -> [ToolDescriptor] {
         var seen: Set<String> = []
-        return Array(tools.filter { tool in
+        return tools.filter { tool in
             tool.risk != .read && tool.name != ToolName.remember && tool.name != ToolName.forget
                 && !tool.name.lowercased().hasPrefix("memory.") && seen.insert(tool.name).inserted
-        }.prefix(5))
+        }
     }
 
     private static func bounded(_ text: String, to limit: Int) -> String {
