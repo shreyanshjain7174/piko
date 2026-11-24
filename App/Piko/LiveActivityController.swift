@@ -86,6 +86,12 @@ public final class LiveActivityController {
         await refreshContent()
     }
 
+    #if DEBUG
+    public func activeActivityCount() -> Int {
+        Activity<PikoAttributes>.activities.filter { $0.activityState == .active }.count
+    }
+    #endif
+
     public func end() async {
         heartbeat?.cancel()
         heartbeat = nil

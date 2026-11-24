@@ -30,7 +30,8 @@ struct PikoApp: App {
 
     @ViewBuilder private var rootView: some View {
         #if DEBUG
-        if ProcessInfo.processInfo.arguments.contains("--piko-unit-test-host") {
+        if ProcessInfo.processInfo.arguments.contains("--piko-unit-test-host")
+            || Self.isUnisolatedLiveActivityProbe(in: ProcessInfo.processInfo.arguments) {
             Color.clear
         } else if UserDefaults.standard.bool(forKey: "PikoLopLab") {
             LopLab()
@@ -61,7 +62,14 @@ struct PikoApp: App {
             .onChange(of: scenePhase, initial: true) { _, newPhase in
                 guard newPhase == .active else { return }
                 #if DEBUG
-                guard !ProcessInfo.processInfo.arguments.contains("--piko-unit-test-host") else { return }
+                let arguments = ProcessInfo.processInfo.arguments
+                guard !arguments.contains("--piko-unit-test-host") else { return }
+                if Self.isUnisolatedLiveActivityProbe(in: arguments) {
+                    guard !benchmarkStarted else { return }
+                    benchmarkStarted = true
+                    Self.emitLiveActivityProbeLine("PIKO_LIVE_ACTIVITY_PROBE_REFUSED reason=missing_ui_test_stub")
+                    return
+                }
                 #endif
                 if case .success(let app) = AppComposition.shared {
                     #if DEBUG
@@ -123,9 +131,100 @@ struct PikoApp: App {
                         }
                         return
                     }
+                    if let duration = Self.liveActivityProbeDuration(from: arguments) {
+                        guard !benchmarkStarted else { return }
+                        benchmarkStarted = true
+                        Task {
+                            await Self.runLiveActivityProbe(
+                                controller: app.liveActivityController,
+                                durationSeconds: duration
+                            )
+                        }
+                        return
+                    }
                     #endif
                     Task { await app.handlePendingCaptureRequest() }
                 }
             }
     }
+
+    #if DEBUG
+    private static let liveActivityProbeFlag = "-PikoLiveActivityProbe"
+    private static let uiTestStubFlag = "-PikoUITestStub"
+    private static let liveActivityProbeDefaultSeconds: TimeInterval = 15
+    private static let liveActivityProbeMinSeconds: TimeInterval = 1
+    private static let liveActivityProbeMaxSeconds: TimeInterval = 120
+
+    private static func isUnisolatedLiveActivityProbe(in arguments: [String]) -> Bool {
+        arguments.contains(liveActivityProbeFlag) && !arguments.contains(uiTestStubFlag)
+    }
+
+    private static func liveActivityProbeDuration(from arguments: [String]) -> TimeInterval? {
+        guard let flagIndex = arguments.firstIndex(of: liveActivityProbeFlag) else { return nil }
+        let valueIndex = arguments.index(after: flagIndex)
+        guard valueIndex < arguments.endIndex,
+              let parsed = Double(arguments[valueIndex]),
+              parsed.isFinite else {
+            return liveActivityProbeDefaultSeconds
+        }
+        return min(max(parsed, liveActivityProbeMinSeconds), liveActivityProbeMaxSeconds)
+    }
+
+    private static func emitLiveActivityProbeLine(_ line: String) {
+        FileHandle.standardOutput.write(Data((line + "\n").utf8))
+    }
+
+    @MainActor
+    private static func runLiveActivityProbe(
+        controller: LiveActivityController,
+        durationSeconds: TimeInterval
+    ) async {
+        await controller.start(skin: .cute)
+        let activeAfterStart = controller.activeActivityCount()
+        guard activeAfterStart > 0 else {
+            emitLiveActivityProbeLine(
+                "PIKO_LIVE_ACTIVITY_PROBE_FAILED reason=no_active_activity active_count=\(activeAfterStart)"
+            )
+            await controller.end()
+            return
+        }
+
+        emitLiveActivityProbeLine(
+            "PIKO_LIVE_ACTIVITY_PROBE_READY active_count=\(activeAfterStart) duration_seconds=\(Int(durationSeconds.rounded()))"
+        )
+
+        await controller.update(phase: .armed)
+        emitLiveActivityProbeLine(
+            "PIKO_LIVE_ACTIVITY_PROBE_STATE phase=armed active_count=\(controller.activeActivityCount())"
+        )
+        try? await Task.sleep(for: .milliseconds(300))
+
+        await controller.update(phase: .capturing)
+        emitLiveActivityProbeLine(
+            "PIKO_LIVE_ACTIVITY_PROBE_STATE phase=capturing active_count=\(controller.activeActivityCount())"
+        )
+        try? await Task.sleep(for: .milliseconds(300))
+
+        await controller.setTidying(true)
+        emitLiveActivityProbeLine(
+            "PIKO_LIVE_ACTIVITY_PROBE_STATE phase=tidying active_count=\(controller.activeActivityCount())"
+        )
+        try? await Task.sleep(for: .milliseconds(300))
+
+        await controller.setTidying(false)
+        await controller.update(phase: .armed)
+
+        try? await Task.sleep(for: .seconds(durationSeconds))
+
+        await controller.end()
+        let activeAfterEnd = controller.activeActivityCount()
+        if activeAfterEnd == 0 {
+            emitLiveActivityProbeLine("PIKO_LIVE_ACTIVITY_PROBE_ENDED active_count=0")
+        } else {
+            emitLiveActivityProbeLine(
+                "PIKO_LIVE_ACTIVITY_PROBE_FAILED reason=cleanup_incomplete active_count=\(activeAfterEnd)"
+            )
+        }
+    }
+    #endif
 }
