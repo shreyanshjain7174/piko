@@ -94,7 +94,7 @@ actor PublishingMemory: Memory {
         text: String,
         at: Date,
         isCurrent: @escaping @Sendable () async -> Bool,
-        canCommit: @escaping @Sendable () -> Bool
+        commitToken: MemoryTurnCommitToken
     ) async throws -> MemoryTurn {
         try Task.checkCancellation()
         guard await isCurrent() else { throw CancellationError() }
@@ -104,7 +104,7 @@ actor PublishingMemory: Memory {
             text: text,
             at: at,
             isCurrent: isCurrent,
-            canCommit: canCommit,
+            commitToken: commitToken,
             afterInsert: appendAfterInsert
         )
     }

@@ -36,7 +36,7 @@ public actor SQLiteMemory: Memory {
         text: String,
         at: Date,
         isCurrent: @escaping @Sendable () async -> Bool = { true },
-        canCommit: @escaping @Sendable () -> Bool = { true },
+        commitToken: MemoryTurnCommitToken? = nil,
         afterInsert: (@Sendable () -> Void)? = nil
     ) async throws -> MemoryTurn {
         try Task.checkCancellation()
@@ -47,7 +47,7 @@ public actor SQLiteMemory: Memory {
             text: text,
             at: at,
             isCurrent: isCurrent,
-            canCommit: canCommit,
+            commitToken: commitToken,
             afterInsert: afterInsert
         )
     }

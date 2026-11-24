@@ -312,26 +312,30 @@ struct AssistantTurnRecorderTests {
         await underlying.record(capture)
         let gate = RecorderAppendGate()
         let validity = RecorderValidity()
+        let permit = MemoryTurnCommitPermit()
         let memory = RecorderAppendGatedMemory(underlying: underlying, gate: gate)
         let recorder = AssistantTurnRecorder(
             memory: memory,
-            appendTurn: { session, role, text, at, isCurrent, canCommit in
-                try await memory.appendTurn(
+            appendTurn: { session, role, text, at, isCurrent, commitToken in
+                guard let commitToken else { throw CancellationError() }
+                return try await memory.appendTurn(
                     session: session,
                     role: role,
                     text: text,
                     at: at,
                     isCurrent: isCurrent,
-                    canCommit: canCommit
+                    commitToken: commitToken
                 )
             }
         )
+        let commitToken = permit.token()
         let task = Task {
             try await recorder.record(
                 .answer("Late append"),
                 captureID: capture.id,
                 at: .now,
-                isCurrent: { await validity.isCurrent }
+                isCurrent: { await validity.isCurrent },
+                commitToken: commitToken
             )
         }
         await gate.arrived()
@@ -340,6 +344,7 @@ struct AssistantTurnRecorderTests {
             task.cancel()
         } else {
             await validity.invalidate()
+            permit.invalidate()
         }
 
         do {
@@ -510,7 +515,7 @@ private actor RecorderAppendGatedMemory: Memory {
         text: String,
         at: Date,
         isCurrent: @escaping @Sendable () async -> Bool,
-        canCommit: @escaping @Sendable () -> Bool
+        commitToken: MemoryTurnCommitToken
     ) async throws -> MemoryTurn {
         await gate.pause()
         return try await underlying.appendTurn(
@@ -519,7 +524,7 @@ private actor RecorderAppendGatedMemory: Memory {
             text: text,
             at: at,
             isCurrent: isCurrent,
-            canCommit: canCommit
+            commitToken: commitToken
         )
     }
     func captureTurn(forCapture id: UUID) async throws -> MemoryTurn {

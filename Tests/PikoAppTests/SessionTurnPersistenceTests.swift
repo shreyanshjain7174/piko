@@ -551,8 +551,10 @@ struct SessionTurnPersistenceTests {
 
     @Test
     func directProposalDismissalDuringReceiptAppendInvalidatesTheTransition() async throws {
+        let appendGate = SessionAppendCommitGate()
         let (path, app, model) = try fixture(
-            SessionFixtureDecider(fixture: SessionDecisionFixture([]))
+            SessionFixtureDecider(fixture: SessionDecisionFixture([])),
+            turnAppendAfterInsert: { appendGate.pause() }
         )
         defer { clean(path) }
         #expect(await model.submitTypedRequest("Riya's usual is tea"))
@@ -561,16 +563,13 @@ struct SessionTurnPersistenceTests {
             Issue.record("Expected a pending E1 proposal")
             return
         }
-        let gate = SessionDecisionGate()
-        model.pauseBeforeRecordingForTests = { await gate.pause() }
         let save = Task {
             await model.saveProposal(card.id, row: row.id)
         }
-        await gate.arrived()
+        await appendGate.waitUntilArrived()
         model.dismissProposalCard(card.id)
-        await gate.release()
+        appendGate.release()
         await save.value
-        model.pauseBeforeRecordingForTests = nil
 
         #expect(model.assistant == nil)
         let capture = try await self.capture("Riya's usual is tea", in: app.memory)

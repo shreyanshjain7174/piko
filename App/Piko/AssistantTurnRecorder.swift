@@ -19,14 +19,13 @@ enum AssistantTurnEvent: Sendable, Equatable {
 
 struct AssistantTurnRecorder: Sendable {
     typealias CurrentCheck = @Sendable () async -> Bool
-    typealias CommitCheck = @Sendable () -> Bool
     typealias AppendTurn = @Sendable (
         _ session: UUID,
         _ role: MemoryTurn.Role,
         _ text: String,
         _ at: Date,
         _ isCurrent: @escaping CurrentCheck,
-        _ canCommit: @escaping CommitCheck
+        _ commitToken: MemoryTurnCommitToken?
     ) async throws -> MemoryTurn
 
     private let memory: any Memory
@@ -49,7 +48,7 @@ struct AssistantTurnRecorder: Sendable {
         captureID: UUID,
         at: Date,
         isCurrent: @escaping CurrentCheck = { true },
-        canCommit: @escaping CommitCheck = { true }
+        commitToken: MemoryTurnCommitToken? = nil
     ) async throws {
         try Task.checkCancellation()
         _ = try await memory.captureTurn(forCapture: captureID)
@@ -60,7 +59,7 @@ struct AssistantTurnRecorder: Sendable {
         try MemoryTurn.validate(text: text, at: at)
         try Task.checkCancellation()
         guard await isCurrent() else { throw CancellationError() }
-        _ = try await appendTurn(captureID, role, text, at, isCurrent, canCommit)
+        _ = try await appendTurn(captureID, role, text, at, isCurrent, commitToken)
     }
 
     private func turn(for event: AssistantTurnEvent) -> (MemoryTurn.Role, String) {

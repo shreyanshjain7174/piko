@@ -13,26 +13,29 @@ private func temporaryDatabaseURL() -> URL {
     FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".sqlite")
 }
 
-private actor SQLiteAppendGate {
-    private var waiting: CheckedContinuation<Void, Never>?
-    private var observer: CheckedContinuation<Void, Never>?
+private final class SQLiteAppendGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private let releaseCommit = DispatchSemaphore(value: 0)
     private var hasArrived = false
 
-    func pause() async {
+    func pauseAfterInsert() {
+        lock.lock()
         hasArrived = true
-        observer?.resume()
-        observer = nil
-        await withCheckedContinuation { waiting = $0 }
+        lock.unlock()
+        releaseCommit.wait()
     }
 
-    func arrived() async {
-        if hasArrived { return }
-        await withCheckedContinuation { observer = $0 }
+    func waitUntilArrived() async {
+        for _ in 0..<1_000 {
+            let arrived = lock.withLock { hasArrived }
+            if arrived { return }
+            await Task.yield()
+        }
+        Issue.record("The conditional append never reached the after-insert hook")
     }
 
     func release() {
-        waiting?.resume()
-        waiting = nil
+        releaseCommit.signal()
     }
 }
 
@@ -277,26 +280,33 @@ func ephemeralDeleteMatches() async {
     #expect(await memory.search("distinctive", limit: 10).isEmpty)
 }
 
-@Test("Cancellation while an append is pending cannot commit a turn")
-func cancelledAppendDoesNotCommit() async throws {
+@Test("Conditional append rolls back an inserted turn when cancelled before commit",
+      arguments: ["cancelled", "stale"])
+func cancelledAppendDoesNotCommit(reason: String) async throws {
     let path = temporaryDatabaseURL()
     defer { try? FileManager.default.removeItem(at: path) }
     let memory = try SQLiteMemory(path: path)
     let capture = CaptureResult(raw: "pending", shipped: "pending")
     await memory.record(capture)
+    let permit = MemoryTurnCommitPermit()
     let gate = SQLiteAppendGate()
     let task = Task {
-        await gate.pause()
         return try await memory.appendTurn(
             session: capture.id,
             role: .assistant,
-            text: "late",
-            at: .now
+            text: "late \(reason)",
+            at: .now,
+            commitToken: permit.token(),
+            afterInsert: { gate.pauseAfterInsert() }
         )
     }
-    await gate.arrived()
-    task.cancel()
-    await gate.release()
+    await gate.waitUntilArrived()
+    if reason == "cancelled" {
+        task.cancel()
+    } else {
+        permit.invalidate()
+    }
+    gate.release()
 
     do {
         _ = try await task.value

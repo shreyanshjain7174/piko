@@ -106,26 +106,14 @@ final class HomeViewModel: ObservableObject {
         let sourceTurn: Int64?
     }
     private final class ResponseTransition: @unchecked Sendable {
-        private let lock = NSLock()
-        private var generation = UUID()
+        private let permit = MemoryTurnCommitPermit()
 
         func rotate() {
-            lock.lock()
-            generation = UUID()
-            lock.unlock()
+            permit.invalidate()
         }
 
-        func commitCheck() -> @Sendable () -> Bool {
-            lock.lock()
-            let expected = generation
-            lock.unlock()
-            return { [weak self] in
-                guard let self else { return false }
-                self.lock.lock()
-                let current = self.generation == expected
-                self.lock.unlock()
-                return current
-            }
+        func commitToken() -> MemoryTurnCommitToken {
+            permit.token()
         }
     }
     private var clarification: Clarification?
@@ -852,7 +840,7 @@ final class HomeViewModel: ObservableObject {
     private func recordTurn(_ event: AssistantTurnEvent, captureID: UUID,
                             requestID: UUID? = nil, session: UUID? = nil) async -> Bool {
         let transitionID = requestID ?? responseID
-        let canCommit = responseTransition.commitCheck()
+        let commitToken = responseTransition.commitToken()
         if let requestID {
             guard isCurrent(requestID, session: session) else { return false }
         } else {
@@ -882,7 +870,7 @@ final class HomeViewModel: ObservableObject {
                         return self.responseID == transitionID && !Task.isCancelled
                     }
                 },
-                canCommit: canCommit
+                commitToken: commitToken
             )
             return true
         } catch {

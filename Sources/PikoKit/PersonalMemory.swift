@@ -49,6 +49,55 @@ public struct MemoryTurn: Equatable, Sendable {
     }
 }
 
+/// A one-time transition snapshot that serializes validity changes with a storage commit.
+///
+/// The token holds the permit lock while it runs `commit`, so an invalidation cannot occur
+/// between the final generation check and SQLite's COMMIT.
+public final class MemoryTurnCommitToken: @unchecked Sendable {
+    private let permit: MemoryTurnCommitPermit
+    fileprivate let generation: UInt64
+    fileprivate var isConsumed = false
+
+    fileprivate init(permit: MemoryTurnCommitPermit, generation: UInt64) {
+        self.permit = permit
+        self.generation = generation
+    }
+
+    public func commit(_ operation: () throws -> Void) throws {
+        try permit.commit(token: self, operation: operation)
+    }
+}
+
+/// Synchronous transition ownership for the app's conditional turn-append path.
+public final class MemoryTurnCommitPermit: @unchecked Sendable {
+    private let lock = NSLock()
+    private var generation: UInt64 = 0
+
+    public init() {}
+
+    public func invalidate() {
+        lock.lock()
+        generation &+= 1
+        lock.unlock()
+    }
+
+    public func token() -> MemoryTurnCommitToken {
+        lock.lock()
+        let current = generation
+        lock.unlock()
+        return MemoryTurnCommitToken(permit: self, generation: current)
+    }
+
+    fileprivate func commit(token: MemoryTurnCommitToken, operation: () throws -> Void) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        try Task.checkCancellation()
+        guard !token.isConsumed, generation == token.generation else { throw CancellationError() }
+        token.isConsumed = true
+        try operation()
+    }
+}
+
 /// Values for a confirmed fact. A new fact must cite an existing user turn.
 public struct MemoryFactInput: Equatable, Sendable {
     public let key: String

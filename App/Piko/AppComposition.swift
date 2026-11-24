@@ -124,14 +124,17 @@ final class AppComposition {
         self.memory = memory
         turnRecorder = AssistantTurnRecorder(
             memory: publisher,
-            appendTurn: { session, role, text, at, isCurrent, canCommit in
-                try await publisher.appendTurn(
+            appendTurn: { session, role, text, at, isCurrent, commitToken in
+                guard let commitToken else {
+                    throw CancellationError()
+                }
+                return try await publisher.appendTurn(
                     session: session,
                     role: role,
                     text: text,
                     at: at,
                     isCurrent: isCurrent,
-                    canCommit: canCommit
+                    commitToken: commitToken
                 )
             }
         )

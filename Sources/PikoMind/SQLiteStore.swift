@@ -360,7 +360,7 @@ extension SQLiteStore {
         text: String,
         at: Date,
         isCurrent: @escaping @Sendable () async -> Bool = { true },
-        canCommit: @escaping @Sendable () -> Bool = { true },
+        commitToken: MemoryTurnCommitToken? = nil,
         afterInsert: (@Sendable () -> Void)? = nil
     ) async throws -> MemoryTurn {
         try Task.checkCancellation()
@@ -369,7 +369,8 @@ extension SQLiteStore {
         try MemoryTurn.validate(text: text, at: at)
         guard await isCurrent() else { throw CancellationError() }
         try Task.checkCancellation()
-        return try personalTransaction {
+        let token = commitToken ?? MemoryTurnCommitPermit().token()
+        return try personalTransaction(commitToken: token) {
             try personalStatement("INSERT INTO turns (session,role,text,ts) VALUES (?,?,?,?)") { stmt in
                 try bind(session.uuidString, at: 1, in: stmt)
                 try bind(role.rawValue, at: 2, in: stmt)
@@ -380,7 +381,6 @@ extension SQLiteStore {
             let lsn = sqlite3_last_insert_rowid(db)
             afterInsert?()
             try Task.checkCancellation()
-            guard canCommit() else { throw CancellationError() }
             return MemoryTurn(lsn: lsn, session: session, role: role, text: text, at: at)
         }
     }
@@ -812,11 +812,18 @@ extension SQLiteStore {
         }
     }
 
-    private func personalTransaction<T>(_ body: () throws -> T) throws -> T {
+    private func personalTransaction<T>(
+        commitToken: MemoryTurnCommitToken? = nil,
+        _ body: () throws -> T
+    ) throws -> T {
         try executePersonal("BEGIN IMMEDIATE")
         do {
             let result = try body()
-            try executePersonal("COMMIT")
+            if let commitToken {
+                try commitToken.commit { try executePersonal("COMMIT") }
+            } else {
+                try executePersonal("COMMIT")
+            }
             return result
         } catch {
             let cause = error
