@@ -48,5 +48,40 @@ enum FoundationModelsDeciding {
             .init(tool: $0.tool, text: $0.text, when: $0.when.isEmpty ? nil : $0.when)
         })
     }
+
+    #if DEBUG
+    @available(iOS 27.0, *)
+    static func generate<Model: LanguageModel>(
+        model: Model,
+        instructions: String,
+        prompt: String
+    ) async throws -> ModelDecider.Draft {
+        // One clean request, with no tools or retained transcript.
+        let session = LanguageModelSession(model: model, instructions: instructions)
+        let response = try await session.respond(to: prompt, generating: GeneratedDecision.self,
+                                                 options: GenerationOptions(samplingMode: .greedy))
+        return ModelDecider.Draft(kind: response.content.kind, reply: response.content.reply,
+                                  steps: response.content.steps.map {
+            .init(tool: $0.tool, text: $0.text, when: $0.when.isEmpty ? nil : $0.when)
+        })
+    }
+    #endif
 }
+
+#if DEBUG
+@available(iOS 27.0, *)
+public enum DevelopmentFoundationModelsDeciding {
+    public static func generate<Model: LanguageModel>(
+        model: Model,
+        instructions: String,
+        prompt: String
+    ) async throws -> ModelDecider.Draft {
+        try await FoundationModelsDeciding.generate(
+            model: model,
+            instructions: instructions,
+            prompt: prompt
+        )
+    }
+}
+#endif
 #endif
