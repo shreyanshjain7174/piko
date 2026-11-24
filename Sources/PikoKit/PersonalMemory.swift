@@ -63,8 +63,10 @@ public final class MemoryTurnCommitToken: @unchecked Sendable {
         self.generation = generation
     }
 
-    public func commit(_ operation: () throws -> Void) throws {
-        try permit.commit(token: self, operation: operation)
+    @_spi(PikoMemoryPersistence)
+    public func commit(beforeCommit: (@Sendable () -> Void)? = nil,
+                       _ operation: () throws -> Void) throws {
+        try permit.commit(token: self, beforeCommit: beforeCommit, operation: operation)
     }
 }
 
@@ -72,10 +74,18 @@ public final class MemoryTurnCommitToken: @unchecked Sendable {
 public final class MemoryTurnCommitPermit: @unchecked Sendable {
     private let lock = NSLock()
     private var generation: UInt64 = 0
+    private let beforeInvalidation: (@Sendable () -> Void)?
 
-    public init() {}
+    public init() {
+        beforeInvalidation = nil
+    }
+
+    init(beforeInvalidation: @escaping @Sendable () -> Void) {
+        self.beforeInvalidation = beforeInvalidation
+    }
 
     public func invalidate() {
+        beforeInvalidation?()
         lock.lock()
         generation &+= 1
         lock.unlock()
@@ -88,11 +98,18 @@ public final class MemoryTurnCommitPermit: @unchecked Sendable {
         return MemoryTurnCommitToken(permit: self, generation: current)
     }
 
-    fileprivate func commit(token: MemoryTurnCommitToken, operation: () throws -> Void) throws {
+    fileprivate func commit(
+        token: MemoryTurnCommitToken,
+        beforeCommit: (@Sendable () -> Void)?,
+        operation: () throws -> Void
+    ) throws {
         lock.lock()
         defer { lock.unlock() }
         try Task.checkCancellation()
         guard !token.isConsumed, generation == token.generation else { throw CancellationError() }
+        beforeCommit?()
+        try Task.checkCancellation()
+        guard generation == token.generation else { throw CancellationError() }
         token.isConsumed = true
         try operation()
     }

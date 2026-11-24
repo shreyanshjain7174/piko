@@ -280,9 +280,8 @@ func ephemeralDeleteMatches() async {
     #expect(await memory.search("distinctive", limit: 10).isEmpty)
 }
 
-@Test("Conditional append rolls back an inserted turn when cancelled before commit",
-      arguments: ["cancelled", "stale"])
-func cancelledAppendDoesNotCommit(reason: String) async throws {
+@Test("Conditional append rolls back an inserted turn when cancelled before commit")
+func cancelledAppendDoesNotCommit() async throws {
     let path = temporaryDatabaseURL()
     defer { try? FileManager.default.removeItem(at: path) }
     let memory = try SQLiteMemory(path: path)
@@ -294,18 +293,14 @@ func cancelledAppendDoesNotCommit(reason: String) async throws {
         return try await memory.appendTurn(
             session: capture.id,
             role: .assistant,
-            text: "late \(reason)",
+            text: "late",
             at: .now,
             commitToken: permit.token(),
-            afterInsert: { gate.pauseAfterInsert() }
+            beforeCommit: { gate.pauseAfterInsert() }
         )
     }
     await gate.waitUntilArrived()
-    if reason == "cancelled" {
-        task.cancel()
-    } else {
-        permit.invalidate()
-    }
+    task.cancel()
     gate.release()
 
     do {
@@ -314,6 +309,29 @@ func cancelledAppendDoesNotCommit(reason: String) async throws {
     } catch is CancellationError {}
     let turns = try await memory.turns(in: capture.id, limit: 10)
     #expect(turns.map(\.role) == [.user])
+}
+
+@Test("A stale token rolls back an uncommitted conditional append")
+func staleCommitTokenDoesNotCommit() async throws {
+    let path = temporaryDatabaseURL()
+    defer { try? FileManager.default.removeItem(at: path) }
+    let memory = try SQLiteMemory(path: path)
+    let capture = CaptureResult(raw: "pending", shipped: "pending")
+    await memory.record(capture)
+    let permit = MemoryTurnCommitPermit()
+    let token = permit.token()
+    permit.invalidate()
+
+    await #expect(throws: CancellationError.self) {
+        try await memory.appendTurn(
+            session: capture.id,
+            role: .assistant,
+            text: "stale",
+            at: .now,
+            commitToken: token
+        )
+    }
+    #expect(try await memory.turns(in: capture.id, limit: 10).map(\.role) == [.user])
 }
 
 @Test("Conditional append rolls back an inserted turn when cancelled before commit")
@@ -330,7 +348,8 @@ func conditionalAppendRollsBackBeforeCommit() async throws {
             role: .assistant,
             text: "late",
             at: .now,
-            afterInsert: { gate.pause() }
+            commitToken: MemoryTurnCommitPermit().token(),
+            beforeCommit: { gate.pause() }
         )
     }
     await gate.waitUntilArrived()

@@ -1,6 +1,6 @@
 import Foundation
 import SQLite3
-import PikoKit
+@_spi(PikoMemoryPersistence) import PikoKit
 
 // SQLite's destructor macros are C preprocessor tokens the Clang importer does not expose to
 // Swift. This is the same bitcast pattern used by stephencelis/SQLite.swift's Statement.swift.
@@ -361,7 +361,7 @@ extension SQLiteStore {
         at: Date,
         isCurrent: @escaping @Sendable () async -> Bool = { true },
         commitToken: MemoryTurnCommitToken? = nil,
-        afterInsert: (@Sendable () -> Void)? = nil
+        beforeCommit: (@Sendable () -> Void)? = nil
     ) async throws -> MemoryTurn {
         try Task.checkCancellation()
         guard await isCurrent() else { throw CancellationError() }
@@ -370,7 +370,7 @@ extension SQLiteStore {
         guard await isCurrent() else { throw CancellationError() }
         try Task.checkCancellation()
         let token = commitToken ?? MemoryTurnCommitPermit().token()
-        return try personalTransaction(commitToken: token) {
+        return try personalTransaction(commitToken: token, beforeCommit: beforeCommit) {
             try personalStatement("INSERT INTO turns (session,role,text,ts) VALUES (?,?,?,?)") { stmt in
                 try bind(session.uuidString, at: 1, in: stmt)
                 try bind(role.rawValue, at: 2, in: stmt)
@@ -379,7 +379,6 @@ extension SQLiteStore {
                 try stepDone(stmt)
             }
             let lsn = sqlite3_last_insert_rowid(db)
-            afterInsert?()
             try Task.checkCancellation()
             return MemoryTurn(lsn: lsn, session: session, role: role, text: text, at: at)
         }
@@ -814,13 +813,16 @@ extension SQLiteStore {
 
     private func personalTransaction<T>(
         commitToken: MemoryTurnCommitToken? = nil,
+        beforeCommit: (@Sendable () -> Void)? = nil,
         _ body: () throws -> T
     ) throws -> T {
         try executePersonal("BEGIN IMMEDIATE")
         do {
             let result = try body()
             if let commitToken {
-                try commitToken.commit { try executePersonal("COMMIT") }
+                try commitToken.commit(beforeCommit: beforeCommit) {
+                    try executePersonal("COMMIT")
+                }
             } else {
                 try executePersonal("COMMIT")
             }

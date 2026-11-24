@@ -105,16 +105,44 @@ final class HomeViewModel: ObservableObject {
         let revision: Int64?
         let sourceTurn: Int64?
     }
+    private final class ResponseInvalidationObserver: @unchecked Sendable {
+        private let lock = NSLock()
+        private var handler: (@Sendable () -> Void)?
+
+        func notify() {
+            lock.lock()
+            let current = handler
+            lock.unlock()
+            current?()
+        }
+
+        #if DEBUG
+        func set(_ handler: (@Sendable () -> Void)?) {
+            lock.lock()
+            self.handler = handler
+            lock.unlock()
+        }
+        #endif
+    }
+
     private final class ResponseTransition: @unchecked Sendable {
+        private let observer = ResponseInvalidationObserver()
         private let permit = MemoryTurnCommitPermit()
 
         func rotate() {
+            observer.notify()
             permit.invalidate()
         }
 
         func commitToken() -> MemoryTurnCommitToken {
             permit.token()
         }
+
+        #if DEBUG
+        func setInvalidationObserverForTests(_ handler: (@Sendable () -> Void)?) {
+            observer.set(handler)
+        }
+        #endif
     }
     private var clarification: Clarification?
     private var actionRequest: String?
@@ -127,6 +155,9 @@ final class HomeViewModel: ObservableObject {
     private var isFollowUp = false
     #if DEBUG
     func simulateFollowUpForTests() { isFollowUp = true }
+    func setResponseInvalidationObserverForTests(_ handler: (@Sendable () -> Void)?) {
+        responseTransition.setInvalidationObserverForTests(handler)
+    }
     #endif
     /// Set when listening is cancelled by a tap, so the clipped words are not treated as speech.
     private var discardNextResult = false
@@ -135,8 +166,8 @@ final class HomeViewModel: ObservableObject {
     private let app: AppComposition
 
     private func setResponseID(_ id: UUID) {
-        responseID = id
         responseTransition.rotate()
+        responseID = id
     }
 
     private func resetResponseID() {
@@ -175,6 +206,8 @@ final class HomeViewModel: ObservableObject {
         app.onTalkRequested = { [weak self] in await self?.talk() }
         app.onStopRequested = { [weak self] in
             guard let self else { return }
+            self.responseTask?.cancel()
+            self.proposalTask?.cancel()
             self.clearCancelledTransitionState()
             self.followUpPolicy.endVoiceTurn()
             self.usesVoiceFollowUp = false
@@ -188,7 +221,6 @@ final class HomeViewModel: ObservableObject {
             self.conversation = Conversation()
             self.captureStartupTask?.cancel()
             self.resetResponseID()
-            self.responseTask?.cancel()
             self.responseTask = nil
             if self.isExecutingTools {
                 self.notice = "The approved action may finish after Stop. Check its destination before retrying."
@@ -230,6 +262,8 @@ final class HomeViewModel: ObservableObject {
         }
         isCompanionActive = active
         if !active {
+            responseTask?.cancel()
+            proposalTask?.cancel()
             clearCancelledTransitionState()
             followUpPolicy.endVoiceTurn()
             usesVoiceFollowUp = false
@@ -239,7 +273,6 @@ final class HomeViewModel: ObservableObject {
             cancelProposalWork()
             if case .contextProposals = assistant { assistant = nil }
             resetResponseID()
-            responseTask?.cancel()
             responseTask = nil
             if isExecutingTools {
                 conversation = Conversation()
@@ -322,6 +355,8 @@ final class HomeViewModel: ObservableObject {
         preferences.quietMode = quiet
         saveCompanionPreferences(preferences)
         if quiet {
+            responseTask?.cancel()
+            proposalTask?.cancel()
             clearCancelledTransitionState()
             followUpPolicy.endVoiceTurn()
             usesVoiceFollowUp = false
@@ -329,7 +364,6 @@ final class HomeViewModel: ObservableObject {
             clarification = nil
             cancelProposalWork()
             resetResponseID()
-            responseTask?.cancel()
             responseTask = nil
             if isExecutingTools {
                 conversation = Conversation()
@@ -432,6 +466,8 @@ final class HomeViewModel: ObservableObject {
             // Typed input cannot confirm a card that belongs to a voice session.
             if card.session == nil && Self.isCardYes(request) {
                 let requestID = UUID()
+                responseTask?.cancel()
+                proposalTask?.cancel()
                 setResponseID(requestID)
                 isBusy = true
                 assistant = .thinking
@@ -444,7 +480,6 @@ final class HomeViewModel: ObservableObject {
                 usesVoiceFollowUp = false
                 voiceSession.end()
                 captureStartupTask?.cancel()
-                responseTask?.cancel()
                 responseTask = nil
                 defer { isBusy = false; refresh() }
                 #if DEBUG
@@ -490,6 +525,8 @@ final class HomeViewModel: ObservableObject {
         greeting = nil
         speaker.stop()
         let typedRequestID = UUID()
+        responseTask?.cancel()
+        proposalTask?.cancel()
         setResponseID(typedRequestID)
         followUpPolicy.endVoiceTurn()
         usesVoiceFollowUp = false
@@ -498,7 +535,6 @@ final class HomeViewModel: ObservableObject {
         actionSession = nil
         if !conversation.isWaiting { actionCaptureID = nil }
         captureStartupTask?.cancel()
-        responseTask?.cancel()
         responseTask = nil
         assistant = .thinking
         defer { refresh() }
@@ -636,8 +672,8 @@ final class HomeViewModel: ObservableObject {
         if requestID == nil {
             guard isCompanionActive, UIApplication.shared.applicationState == .active else { return }
             beginVoiceTurn()
-            setResponseID(owner)
             responseTask?.cancel()
+            setResponseID(owner)
             responseTask = nil
         } else if !followUpPolicy.takeAutomaticListen(
             voiceInitiated: usesVoiceFollowUp, isQuiet: companionPreferences.quietMode,
@@ -749,6 +785,8 @@ final class HomeViewModel: ObservableObject {
         guard !isBusy, !app.captureCoordinator.isTidying else { return }
         isBusy = true
         defer { isBusy = false; refresh() }
+        responseTask?.cancel()
+        proposalTask?.cancel()
         followUpPolicy.endVoiceTurn()
         usesVoiceFollowUp = false
         voiceSession.end()
@@ -758,7 +796,6 @@ final class HomeViewModel: ObservableObject {
         clearCancelledTransitionState()
         if case .contextProposals = assistant { assistant = nil }
         resetResponseID()
-        responseTask?.cancel()
         responseTask = nil
         conversation = Conversation()
         actionRequest = nil
@@ -805,18 +842,21 @@ final class HomeViewModel: ObservableObject {
             return false
         }
         let requestID = UUID()
+        responseTask?.cancel()
+        proposalTask?.cancel()
         setResponseID(requestID)
         captureStartupTask?.cancel()
-        responseTask?.cancel()
         let task = Task { [weak self] in
             guard let self else { return }
             await self.performResponse(to: result, voiceFollowUp: voiceFollowUp, requestID: requestID)
         }
         responseTask = task
+        let transition = responseTransition
         await withTaskCancellationHandler {
             await task.value
         } onCancel: {
             task.cancel()
+            transition.rotate()
         }
         let completed = responseID == requestID && !Task.isCancelled
         if responseID == requestID {
@@ -1466,10 +1506,10 @@ final class HomeViewModel: ObservableObject {
     func dismissProposalCard(_ id: UUID, invalidateTransition: Bool = true) {
         guard proposalCard?.id == id else { return }
         if invalidateTransition {
-            resetResponseID()
             responseTask?.cancel()
-            responseTask = nil
             cancelProposalWork()
+            resetResponseID()
+            responseTask = nil
             followUpPolicy.endVoiceTurn()
             usesVoiceFollowUp = false
             voiceSession.end()
@@ -1490,10 +1530,12 @@ final class HomeViewModel: ObservableObject {
         let task = Task { @MainActor in await operation() }
         proposalTaskID = id
         proposalTask = task
+        let transition = responseTransition
         await withTaskCancellationHandler {
             await task.value
         } onCancel: {
             task.cancel()
+            transition.rotate()
         }
         if proposalTaskID == id {
             proposalTask = nil
@@ -1813,6 +1855,8 @@ final class HomeViewModel: ObservableObject {
         isBusy = true
         defer { isBusy = false }
         let requestID = UUID()
+        responseTask?.cancel()
+        proposalTask?.cancel()
         setResponseID(requestID)
         followUpPolicy.endVoiceTurn()
         usesVoiceFollowUp = false
@@ -1820,7 +1864,6 @@ final class HomeViewModel: ObservableObject {
         if clarification?.session != nil { clarification = nil }
         actionSession = nil
         captureStartupTask?.cancel()
-        responseTask?.cancel()
         let captureID = actionCaptureID
         let task = Task { [weak self] in
             guard let self else { return }
@@ -1829,10 +1872,12 @@ final class HomeViewModel: ObservableObject {
             await self.handle(reply, requestID: requestID, captureID: captureID)
         }
         responseTask = task
+        let transition = responseTransition
         await withTaskCancellationHandler {
             await task.value
         } onCancel: {
             task.cancel()
+            transition.rotate()
         }
         if responseID == requestID { responseTask = nil }
     }
@@ -1845,7 +1890,6 @@ final class HomeViewModel: ObservableObject {
         } else {
             completedActionWasVisible = false
         }
-        cancelProposalWork()
         if let assistant {
             switch assistant {
             case .answer, .personalAnswer, .done:
@@ -1853,6 +1897,8 @@ final class HomeViewModel: ObservableObject {
             default: break
             }
         }
+        responseTask?.cancel()
+        cancelProposalWork()
         resetResponseID()
         followUpPolicy.endVoiceTurn()
         usesVoiceFollowUp = false
@@ -1862,7 +1908,6 @@ final class HomeViewModel: ObservableObject {
         actionSession = nil
         actionCaptureID = nil
         captureStartupTask?.cancel()
-        responseTask?.cancel()
         responseTask = nil
         celebrationTask?.cancel()
         isCelebrating = false

@@ -8,7 +8,7 @@ actor PublishingMemory: Memory {
     typealias Writer = @Sendable (SuggestionSnapshot) throws -> Void
     private let underlying: SQLiteMemory
     private let writer: Writer
-    private let appendAfterInsert: (@Sendable () -> Void)?
+    private let appendBeforeCommit: (@Sendable () -> Void)?
     private let snapshotStore: SuggestionSnapshotStore
     private var recentFacts: [String: MemoryFact] = [:]
     private var tail: Task<Void, Never>?
@@ -17,9 +17,9 @@ actor PublishingMemory: Memory {
 
     init(_ underlying: SQLiteMemory, suggestionsContainer: URL? = nil,
          writer: Writer? = nil, onPublishFailure: @escaping @Sendable (String) -> Void = { _ in },
-         appendAfterInsert: (@Sendable () -> Void)? = nil) throws {
+         appendBeforeCommit: (@Sendable () -> Void)? = nil) throws {
         self.underlying = underlying
-        self.appendAfterInsert = appendAfterInsert
+        self.appendBeforeCommit = appendBeforeCommit
         let store: SuggestionSnapshotStore
         if let suggestionsContainer { store = SuggestionSnapshotStore(containerURL: suggestionsContainer) }
         else {
@@ -105,7 +105,7 @@ actor PublishingMemory: Memory {
             at: at,
             isCurrent: isCurrent,
             commitToken: commitToken,
-            afterInsert: appendAfterInsert
+            beforeCommit: appendBeforeCommit
         )
     }
     func captureTurn(forCapture id: UUID) async throws -> MemoryTurn { try await underlying.captureTurn(forCapture: id) }

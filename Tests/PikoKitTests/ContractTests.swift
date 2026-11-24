@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import PikoKit
+@_spi(PikoMemoryPersistence) @testable import PikoKit
 @testable import PikoBrain
 
 @Test("session goes stale without a heartbeat")
@@ -142,7 +142,10 @@ private final class CommitTestResult: @unchecked Sendable {
 
 @Test("a transition invalidation waits for an in-flight receipt commit")
 func memoryTurnCommitPermitSerializesCommitAndInvalidation() throws {
-    let permit = MemoryTurnCommitPermit()
+    let invalidationAttempted = DispatchSemaphore(value: 0)
+    let permit = MemoryTurnCommitPermit(
+        beforeInvalidation: { invalidationAttempted.signal() }
+    )
     let token = permit.token()
     let enteredCommit = DispatchSemaphore(value: 0)
     let releaseCommit = DispatchSemaphore(value: 0)
@@ -172,6 +175,7 @@ func memoryTurnCommitPermitSerializesCommitAndInvalidation() throws {
         permit.invalidate()
         invalidationFinished.signal()
     }
+    #expect(invalidationAttempted.wait(timeout: .now() + 1) == .success)
     #expect(invalidationFinished.wait(timeout: .now()) == .timedOut)
 
     releaseCommit.signal()

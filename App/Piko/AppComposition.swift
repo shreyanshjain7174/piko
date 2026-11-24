@@ -69,19 +69,19 @@ final class AppComposition {
                                  suggestionsContainer: URL? = nil,
                                  writer: PublishingMemory.Writer? = nil,
                                  harness: ToolHarness? = nil,
-                                 turnAppendAfterInsert: (@Sendable () -> Void)? = nil) throws -> AppComposition {
+                                 turnAppendBeforeCommit: (@Sendable () -> Void)? = nil) throws -> AppComposition {
         let container = suggestionsContainer ?? historyPath.appendingPathExtension("suggestions")
         try FileManager.default.createDirectory(at: container, withIntermediateDirectories: true)
         return try AppComposition(historyPath: historyPath, decider: decider,
                                   suggestionsContainer: container, writer: writer, harness: harness,
-                                  turnAppendAfterInsert: turnAppendAfterInsert)
+                                  turnAppendBeforeCommit: turnAppendBeforeCommit)
     }
     #endif
 
     private init(historyPath: URL? = nil, decider: any AssistantDeciding = ModelDecider(),
                  suggestionsContainer: URL? = nil, writer: PublishingMemory.Writer? = nil,
                  harness: ToolHarness? = nil,
-                 turnAppendAfterInsert: (@Sendable () -> Void)? = nil) throws {
+                 turnAppendBeforeCommit: (@Sendable () -> Void)? = nil) throws {
         self.decider = decider
         self.testHarness = harness
         guard let channel = DarwinChannel() else { throw PikoError.sharedContainerUnavailable }
@@ -117,7 +117,7 @@ final class AppComposition {
             sqlite,
             suggestionsContainer: suggestionsContainer,
             writer: writer,
-            appendAfterInsert: turnAppendAfterInsert
+            appendBeforeCommit: turnAppendBeforeCommit
         )
         publishingMemory = publisher
         let memory: any Memory = publisher

@@ -37,7 +37,7 @@ public actor SQLiteMemory: Memory {
         at: Date,
         isCurrent: @escaping @Sendable () async -> Bool = { true },
         commitToken: MemoryTurnCommitToken? = nil,
-        afterInsert: (@Sendable () -> Void)? = nil
+        beforeCommit: (@Sendable () -> Void)? = nil
     ) async throws -> MemoryTurn {
         try Task.checkCancellation()
         guard await isCurrent() else { throw CancellationError() }
@@ -48,7 +48,7 @@ public actor SQLiteMemory: Memory {
             at: at,
             isCurrent: isCurrent,
             commitToken: commitToken,
-            afterInsert: afterInsert
+            beforeCommit: beforeCommit
         )
     }
     public func captureTurn(forCapture id: UUID) async throws -> MemoryTurn {

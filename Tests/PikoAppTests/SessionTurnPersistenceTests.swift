@@ -209,7 +209,7 @@ struct SessionTurnPersistenceTests {
     private func fixture(
         _ decider: any AssistantDeciding,
         harness: ToolHarness? = nil,
-        turnAppendAfterInsert: (@Sendable () -> Void)? = nil
+        turnAppendBeforeCommit: (@Sendable () -> Void)? = nil
     )
         throws -> (URL, AppComposition, HomeViewModel) {
         let path = FileManager.default.temporaryDirectory
@@ -218,7 +218,7 @@ struct SessionTurnPersistenceTests {
             historyPath: path,
             decider: decider,
             harness: harness,
-            turnAppendAfterInsert: turnAppendAfterInsert
+            turnAppendBeforeCommit: turnAppendBeforeCommit
         )
         return (path, app, HomeViewModel(app: app))
     }
@@ -416,9 +416,11 @@ struct SessionTurnPersistenceTests {
         let appendGate = SessionAppendCommitGate()
         let (path, app, model) = try fixture(
             SessionFixtureDecider(fixture: decisions),
-            turnAppendAfterInsert: { appendGate.pause() }
+            turnAppendBeforeCommit: { appendGate.pause() }
         )
         defer { clean(path) }
+        model.setResponseInvalidationObserverForTests { appendGate.release() }
+        defer { model.setResponseInvalidationObserverForTests(nil) }
         model.setQuietMode(false)
         model.setCompanionActive(true)
         defer { model.setCompanionActive(false) }
@@ -438,7 +440,6 @@ struct SessionTurnPersistenceTests {
         default:
             model.setQuietMode(true)
         }
-        appendGate.release()
         #expect(await task.value == false)
         #expect(model.assistant == nil)
         #expect(model.engineCaption == nil)
@@ -554,9 +555,11 @@ struct SessionTurnPersistenceTests {
         let appendGate = SessionAppendCommitGate()
         let (path, app, model) = try fixture(
             SessionFixtureDecider(fixture: SessionDecisionFixture([])),
-            turnAppendAfterInsert: { appendGate.pause() }
+            turnAppendBeforeCommit: { appendGate.pause() }
         )
         defer { clean(path) }
+        model.setResponseInvalidationObserverForTests { appendGate.release() }
+        defer { model.setResponseInvalidationObserverForTests(nil) }
         #expect(await model.submitTypedRequest("Riya's usual is tea"))
         guard case .contextProposals(let card) = model.assistant,
               let row = card.items.first else {
@@ -568,7 +571,6 @@ struct SessionTurnPersistenceTests {
         }
         await appendGate.waitUntilArrived()
         model.dismissProposalCard(card.id)
-        appendGate.release()
         await save.value
 
         #expect(model.assistant == nil)
