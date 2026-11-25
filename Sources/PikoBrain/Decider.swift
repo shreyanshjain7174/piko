@@ -219,7 +219,13 @@ public struct ModelDecider: AssistantDeciding {
         let lowered = normalizedCommand(request)
         return ruleRequest(request) != nil
             || ["put ", "add ", "schedule ", "create ", "make ", "run ", "check in ",
-                "nudge ", "ping ", "ask me ", "set "].contains(where: lowered.hasPrefix)
+                "nudge ", "ping ", "ask me ", "set ", "start ", "draft ", "send ",
+                "text ", "message ", "sms ", "email ", "mail ",
+                "navigate ", "directions ", "open maps", "map ",
+                "timer ", "play ", "pause", "resume", "stop music", "skip ", "next song",
+                "next track", "previous song", "previous track",
+                "look up ", "lookup ", "find contact", "get contact", "contact ",
+                "phone number for ", "email for "].contains(where: lowered.hasPrefix)
     }
 
     /// Only clauses that the existing rule organizer can actually file as deliberate commands.

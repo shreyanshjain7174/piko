@@ -61,6 +61,9 @@ public struct ToolHarness: Sendable {
             } catch let error as PersonalFactToolError {
                 guard !Task.isCancelled else { break }
                 outcomes.append(.init(call: call, status: .failed(error.userMessage)))
+            } catch let error as ToolActionError {
+                guard !Task.isCancelled else { break }
+                outcomes.append(.init(call: call, status: .failed(error.userMessage)))
             } catch is CancellationError {
                 break
             } catch {
@@ -77,19 +80,23 @@ enum StepText {
     static let commandLeads = ["nudge me", "remind me", "ping me", "ask me", "check in with me", "check in"]
 
     static func tidy(_ text: String, tool: String, now: Date) -> String {
-        var text = SpokenDate.removing(from: text, now: now).text
+        var text = PlanRepair.timedTools.contains(tool)
+            ? SpokenDate.removing(from: text, now: now).text
+            : text.trimmingCharacters(in: .whitespacesAndNewlines)
         let lowered = text.lowercased()
         switch tool {
         case ToolName.shortcut:
-            for lead in ["run my ", "run the ", "run ", "my ", "the "] where text.lowercased().hasPrefix(lead) {
-                text = String(text.dropFirst(lead.count))
+            if let parsed = PhoneActionParser.shortcut(from: text) {
+                let name = RuleOrganizer.capitalized(parsed.name)
+                return parsed.input.map { "\(name): \($0)" } ?? name
             }
-            if text.lowercased().hasSuffix(" shortcut") { text = String(text.dropLast(" shortcut".count)) }
         case ToolName.checkIn:
             if let lead = commandLeads.first(where: lowered.hasPrefix) {
                 text = String(text.dropFirst(lead.count)).trimmingCharacters(in: .whitespaces)
                 if text.lowercased().hasPrefix("to ") { text = "Time " + text }
             }
+        case ToolName.message, ToolName.mail, ToolName.maps, ToolName.timer, ToolName.music, ToolName.contact:
+            return text.trimmingCharacters(in: .whitespacesAndNewlines)
         default:
             break
         }

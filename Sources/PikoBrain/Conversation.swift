@@ -27,7 +27,9 @@ public struct Conversation: Sendable {
 
     /// Tools that change something outside Piko and so are read back before running.
     public static let confirmable: Set<String> = [
-        ToolName.reminder, ToolName.calendar, ToolName.shortcut, ToolName.remember, ToolName.forget,
+        ToolName.reminder, ToolName.calendar, ToolName.shortcut,
+        ToolName.message, ToolName.mail, ToolName.maps, ToolName.timer, ToolName.music, ToolName.contact,
+        ToolName.remember, ToolName.forget,
     ]
 
     public private(set) var plan: [ToolCall] = []
@@ -173,7 +175,46 @@ public struct Conversation: Sendable {
             case ToolName.reminder: return "remind you to \(lowerFirst(step.text))\(when)"
             case ToolName.calendar: return "add \(step.text) to your calendar\(when)"
             case ToolName.checkIn: return "check in with you\(when)"
-            case ToolName.shortcut: return "run your \(step.text) shortcut"
+            case ToolName.shortcut:
+                if let parsed = PhoneActionParser.shortcut(from: step.text) {
+                    return "run your \(parsed.name) shortcut"
+                }
+                return "run your \(step.text) shortcut"
+            case ToolName.message:
+                if let draft = PhoneActionParser.message(from: step.text), let recipient = draft.recipient {
+                    return "open a message draft to \(recipient)"
+                }
+                return "open a message draft"
+            case ToolName.mail:
+                if let draft = PhoneActionParser.mail(from: step.text), let recipient = draft.recipient {
+                    return "open an email draft to \(recipient)"
+                }
+                return "open an email draft"
+            case ToolName.maps:
+                if let request = PhoneActionParser.maps(from: step.text) {
+                    return request.isDirections
+                        ? "open Maps with directions to \(request.query)"
+                        : "open Maps for \(request.query)"
+                }
+                return "open Maps for \(step.text)"
+            case ToolName.timer:
+                if let timer = PhoneActionParser.timer(from: step.text) {
+                    let duration = PhoneActionParser.formattedDuration(timer.durationSeconds)
+                    return timer.label.map { "set a \(duration) timer for \($0)" } ?? "set a \(duration) timer"
+                }
+                return "set a timer"
+            case ToolName.music:
+                switch PhoneActionParser.music(from: step.text) {
+                case .pause: return "pause your music"
+                case .resume: return "resume your music"
+                case .next: return "skip to the next track"
+                case .previous: return "go back to the previous track"
+                case .play(let query): return "play \(query)"
+                case nil: return "play music"
+                }
+            case ToolName.contact:
+                let query = PhoneActionParser.contact(from: step.text) ?? step.text
+                return "look up \(query) in your contacts"
             case ToolName.journal: return "save a journal entry"
             case ToolName.remember:
                 if case .remember(_, let subject, let value)? = PersonalIntent.parse(step.text) {
