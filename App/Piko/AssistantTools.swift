@@ -17,6 +17,12 @@ enum AssistantTools {
             SaveTool(name: ToolName.journal, kind: .journal, items: items),
             CheckInTool(),
             ShortcutTool(),
+            MessageComposeTool(),
+            MailComposeTool(),
+            MapsOpenTool(),
+            TimerTool(),
+            MusicPlayTool(),
+            ContactLookupTool(),
             SearchTool(memory: memory),
             PersonalWriteTool(name: ToolName.remember, memory: memory),
             PersonalWriteTool(name: ToolName.forget, memory: memory),
@@ -30,6 +36,12 @@ enum AssistantTools {
         case ToolName.journal: "heart.text.square"
         case ToolName.checkIn: "bell.badge"
         case ToolName.shortcut: "square.stack.3d.up"
+        case ToolName.message: "message.fill"
+        case ToolName.mail: "envelope.fill"
+        case ToolName.maps: "map.fill"
+        case ToolName.timer: "timer"
+        case ToolName.music: "music.note"
+        case ToolName.contact: "person.crop.circle"
         case ToolName.search: "magnifyingglass"
         case ToolName.remember: "brain.head.profile"
         case ToolName.forget: "trash"
@@ -107,15 +119,21 @@ private struct CheckInTool: PikoTool {
 }
 
 private struct ShortcutTool: PikoTool {
-    let descriptor = ToolDescriptor(name: ToolName.shortcut, summary: "Run one of the user's Shortcuts by its name", risk: .external)
+    let descriptor = ToolDescriptor(
+        name: ToolName.shortcut,
+        summary: "Run one of the user's Shortcuts by its name, with optional input after a colon",
+        risk: .external
+    )
 
     func run(_ call: ToolCall) async throws -> String {
-        var components = URLComponents(string: "shortcuts://run-shortcut")
-        components?.queryItems = [URLQueryItem(name: "name", value: call.text)]
-        guard let url = components?.url, await Self.open(url) else {
-            throw PikoError.brainUnavailable("shortcut")
+        guard let request = PhoneActionParser.shortcut(from: call.text),
+              let url = PhoneActionParser.shortcutURL(from: call.text) else {
+            throw ToolActionError.invalidInput("Tell me which Shortcut to run.")
         }
-        return "Running shortcut: \(call.text)"
+        guard await Self.open(url) else {
+            throw ToolActionError.unavailable("Couldn't open the Shortcuts app.")
+        }
+        return "Running shortcut: \(request.name)"
     }
 
     @MainActor private static func open(_ url: URL) async -> Bool {

@@ -56,6 +56,10 @@ targets:
         NSMicrophoneUsageDescription: "Piko turns what you say into text. Audio never leaves this phone."
         NSCalendarsFullAccessUsageDescription: "Piko checks your calendar for clashes and adds events only after you say yes."
         NSRemindersFullAccessUsageDescription: "Piko saves the reminders you tell it about to Reminders, only when you tap Save."
+        NSContactsUsageDescription: "Piko looks up contacts you ask for when drafting a message or email, only after you confirm."
+        NSAlarmKitUsageDescription: "Piko starts timers you ask for on this iPhone, only after you confirm."
+        NSAppleMusicUsageDescription: "Piko plays songs or playlists from your on-device library, only after you confirm."
+        LSApplicationQueriesSchemes: [shortcuts, maps, mailto]
         NSSupportsLiveActivities: true
     entitlements:
       path: Piko/Piko.entitlements

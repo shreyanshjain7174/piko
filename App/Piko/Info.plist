@@ -18,8 +18,20 @@
 	<string>$(MARKETING_VERSION)</string>
 	<key>CFBundleVersion</key>
 	<string>$(CURRENT_PROJECT_VERSION)</string>
+	<key>LSApplicationQueriesSchemes</key>
+	<array>
+		<string>shortcuts</string>
+		<string>maps</string>
+		<string>mailto</string>
+	</array>
+	<key>NSAlarmKitUsageDescription</key>
+	<string>Piko starts timers you ask for on this iPhone, only after you confirm.</string>
+	<key>NSAppleMusicUsageDescription</key>
+	<string>Piko plays songs or playlists from your on-device library, only after you confirm.</string>
 	<key>NSCalendarsFullAccessUsageDescription</key>
 	<string>Piko checks your calendar for clashes and adds events only after you say yes.</string>
+	<key>NSContactsUsageDescription</key>
+	<string>Piko looks up contacts you ask for when drafting a message or email, only after you confirm.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Piko turns what you say into text. Audio never leaves this phone.</string>
 	<key>NSRemindersFullAccessUsageDescription</key>
