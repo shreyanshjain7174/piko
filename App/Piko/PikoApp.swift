@@ -80,6 +80,26 @@ struct PikoApp: App {
                         guard !benchmarkStarted else { return }
                         benchmarkStarted = true
                     }
+                    if arguments.contains("-PikoLiveTaskProofPart2") {
+                        guard arguments.contains(Self.uiTestStubFlag) else {
+                            Self.emitLiveActivityProbeLine("PIKO_LIVE_TASK2_REFUSED reason=missing_ui_test_stub")
+                            return
+                        }
+                        guard !benchmarkStarted else { return }
+                        benchmarkStarted = true
+                        Task { await PlanProbe.liveTaskProofPart2(app: app) }
+                        return
+                    }
+                    if arguments.contains("-PikoLiveTaskProof") {
+                        guard arguments.contains(Self.uiTestStubFlag) else {
+                            Self.emitLiveActivityProbeLine("PIKO_LIVE_TASK_REFUSED reason=missing_ui_test_stub")
+                            return
+                        }
+                        guard !benchmarkStarted else { return }
+                        benchmarkStarted = true
+                        Task { await PlanProbe.liveTaskProof(app: app) }
+                        return
+                    }
                     if let probe = defaults.string(forKey: "PikoDeciderProbe") {
                         guard arguments.contains(Self.uiTestStubFlag) else {
                             Self.emitLiveActivityProbeLine("PIKO_DECIDE_REFUSED reason=missing_ui_test_stub")

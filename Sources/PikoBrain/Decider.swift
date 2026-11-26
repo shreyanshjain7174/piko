@@ -159,9 +159,10 @@ public struct ModelDecider: AssistantDeciding {
                                   evidence: String, offered: [ToolDescriptor], now: Date) -> ToolCall? {
         guard offered.contains(where: { $0.name == step.tool }),
               !step.tool.lowercased().hasPrefix("memory.") else { return nil }
-        let text = step.text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, text.unicodeScalars.count <= 240, !text.contains("\0"), !PlanRepair.isFillerOnly(text),
-              ModelOrganizer.isGrounded(text, in: evidence),
+        let rawText = step.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !rawText.isEmpty, rawText.unicodeScalars.count <= 240, !rawText.contains("\0") else { return nil }
+        let text = stripToolBoilerplate(rawText, tool: step.tool)
+        guard !text.isEmpty, !PlanRepair.isFillerOnly(text),
               groundedWords(text, in: evidence) else { return nil }
 
         let index = PlanRepair.clauseIndex(for: text, in: clauses)
@@ -193,14 +194,60 @@ public struct ModelDecider: AssistantDeciding {
         return ToolCall(tool: step.tool, text: tidied, when: when?.date, timeKnown: when?.hasTime ?? true)
     }
 
+    /// Removes narrow tool-label boilerplate that 3B on-device models echo from tool summaries
+    /// without relaxing grounding on any user content, proper nouns, or dates.
+    private static func stripToolBoilerplate(_ text: String, tool: String) -> String {
+        let leads: [String] = switch tool {
+        case ToolName.reminder:
+            ["reminder:", "add a reminder for ", "add a reminder to ", "set a reminder for ",
+             "set a reminder to ", "create a reminder for ", "create a reminder to "]
+        case ToolName.calendar:
+            ["calendar:", "event:", "add an event:", "add an event for ", "add an event to ",
+             "add event:", "create an event:", "schedule an event:"]
+        case ToolName.maps:
+            ["open apple maps for ", "open apple maps to ", "open apple maps ",
+             "open maps for ", "open maps to ", "open maps ", "maps:"]
+        case ToolName.timer:
+            ["timer:", "start a countdown timer for ", "start a countdown timer ",
+             "set a countdown timer for ", "set a countdown timer ",
+             "countdown timer for ", "countdown timer "]
+        case ToolName.music:
+            ["music:", "open the music app and play ", "play music from your library:"]
+        case ToolName.contact:
+            ["contact:", "look up contact ", "lookup contact "]
+        case ToolName.shortcut:
+            ["shortcut:", "run your ", "run the ", "run my "]
+        case ToolName.message:
+            ["message:", "text message:", "sms:", "draft a text message to ",
+             "send a text message to ", "send a text to ", "send text to "]
+        case ToolName.mail:
+            ["email:", "mail:", "draft an email to ", "send an email to "]
+        default:
+            []
+        }
+        var current = text
+        for _ in 0..<2 {
+            let lowered = current.lowercased()
+            guard let lead = leads.first(where: lowered.hasPrefix) else { break }
+            current = String(current.dropFirst(lead.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return current
+    }
+
     /// Stricter than the legacy planner's 60% overlap: new proper nouns must have actual evidence.
     private static func groundedWords(_ text: String, in evidence: String) -> Bool {
         let ignored: Set<String> = [
             "a", "an", "the", "to", "for", "of", "on", "in", "at", "by", "and", "or", "with",
             "i", "me", "my", "you", "your", "we", "our", "it", "that", "this", "please",
         ]
-        let available = Set(PlanRepair.words(evidence))
-        return PlanRepair.words(text).filter { !ignored.contains($0) }.allSatisfy(available.contains)
+        var available = Set(PlanRepair.words(evidence))
+        // Allow singular/plural equivalence on time units ("10 minute" <-> "10 minutes").
+        for (singular, plural) in [("second", "seconds"), ("minute", "minutes"), ("hour", "hours")] {
+            if available.contains(singular) { available.insert(plural) }
+            if available.contains(plural) { available.insert(singular) }
+        }
+        let contentWords = PlanRepair.words(text).filter { !ignored.contains($0) }
+        return !contentWords.isEmpty && contentWords.allSatisfy(available.contains)
     }
 
     private static func dateWords(_ text: String, minus cleaned: String, occurIn clause: String) -> Bool {

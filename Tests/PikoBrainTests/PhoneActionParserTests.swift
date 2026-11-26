@@ -216,4 +216,67 @@ struct PhoneActionTests {
             Issue.record("Question must not trigger an action"); return
         }
     }
+
+    @Test func deciderStripsBenignToolBoilerplateWithoutAllowingInventedContent() async throws {
+        let tools = [
+            ToolDescriptor(name: ToolName.reminder, summary: "Add a to-do to Apple Reminders", risk: .external),
+            ToolDescriptor(name: ToolName.calendar, summary: "Add an event at a time to the calendar", risk: .external),
+            ToolDescriptor(name: ToolName.maps, summary: "Open Apple Maps for directions or a place search", risk: .external),
+            ToolDescriptor(name: ToolName.timer, summary: "Start a countdown timer on this iPhone", risk: .external),
+            ToolDescriptor(name: ToolName.shortcut, summary: "Run one of the user's Shortcuts by its name", risk: .external),
+        ]
+
+        // Real 3B on-device model outputs observed on iPhone 17:
+        let reminder = try await ModelDecider(generate: { _, _, _ in
+            .init(kind: "act", reply: "", steps: [
+                .init(tool: ToolName.reminder, text: "Reminder: buy oat milk tomorrow at 9am", when: "tomorrow at 9am"),
+            ])
+        }).decide("Remind me to buy oat milk tomorrow at 9am", context: .init(), tools: tools, now: now)
+        guard case .act(let remCalls) = reminder.decision else {
+            Issue.record("Expected reminder.create to pass after stripping 'Reminder:' prefix"); return
+        }
+        #expect(remCalls.first?.text == "Buy oat milk")
+        #expect(remCalls.first?.when != nil)
+
+        let maps = try await ModelDecider(generate: { _, _, _ in
+            .init(kind: "act", reply: "", steps: [
+                .init(tool: ToolName.maps, text: "Open Apple Maps for directions to Bengaluru Airport", when: nil),
+            ])
+        }).decide("Directions to Bengaluru Airport", context: .init(), tools: tools, now: now)
+        guard case .act(let mapCalls) = maps.decision else {
+            Issue.record("Expected maps.open to pass after stripping 'Open Apple Maps for'"); return
+        }
+        #expect(mapCalls.first?.text == "directions to Bengaluru Airport")
+        #expect(PhoneActionParser.mapsURL(from: mapCalls[0].text)?.scheme == "maps")
+
+        let timer = try await ModelDecider(generate: { _, _, _ in
+            .init(kind: "act", reply: "", steps: [
+                .init(tool: ToolName.timer, text: "10 minutes pasta", when: nil),
+            ])
+        }).decide("Set a 10 minute timer for pasta", context: .init(), tools: tools, now: now)
+        guard case .act(let timerCalls) = timer.decision else {
+            Issue.record("Expected timer.set singular/plural minute grounding to pass"); return
+        }
+        #expect(PhoneActionParser.timer(from: timerCalls[0].text)?.durationSeconds == 600)
+
+        let shortcut = try await ModelDecider(generate: { _, _, _ in
+            .init(kind: "act", reply: "", steps: [
+                .init(tool: ToolName.shortcut, text: "Run your Gym shortcut", when: nil),
+            ])
+        }).decide("Run my Gym shortcut", context: .init(), tools: tools, now: now)
+        guard case .act(let scCalls) = shortcut.decision else {
+            Issue.record("Expected shortcut.run 'Run your' prefix to pass"); return
+        }
+        #expect(scCalls.first?.text == "Gym")
+
+        // Invented noun after a boilerplate prefix MUST still be rejected!
+        let invented = try await ModelDecider(generate: { _, _, _ in
+            .init(kind: "act", reply: "", steps: [
+                .init(tool: ToolName.maps, text: "Open Apple Maps for directions to Paris", when: nil),
+            ])
+        }).decide("Directions to Bengaluru Airport", context: .init(), tools: tools, now: now)
+        guard case .unknown = invented.decision else {
+            Issue.record("Invented destination after boilerplate prefix must be rejected"); return
+        }
+    }
 }
