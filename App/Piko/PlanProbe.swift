@@ -73,6 +73,79 @@ enum PlanProbe {
         }
     }
 
+    /// Developer-only: runs `ModelDecider` with Apple's real on-device `SystemLanguageModel`
+    /// through `DevelopmentDecisionProbe` (empty context, dry-run tools only — no real side effects).
+    static func decide(_ requests: String, app: AppComposition) async {
+        UIApplication.shared.isIdleTimerDisabled = true
+        defer { UIApplication.shared.isIdleTimerDisabled = false }
+        func emit(_ line: String) {
+            FileHandle.standardOutput.write(Data((line + "\n").utf8))
+        }
+        let availability = String(describing: SystemLanguageModel.default.availability)
+        emit("PIKO_DECIDE_MODEL availability=\(availability)")
+        let descriptors = app.harness.actionDescriptors
+        emit("PIKO_DECIDE_TOOLS count=\(descriptors.count) names=\(descriptors.map(\.name).joined(separator: ","))")
+
+        let prompts = requests.split(separator: "|").map(String.init)
+        var latencies: [Int] = []
+        for request in prompts {
+            let clock = ContinuousClock()
+            let start = clock.now
+            emit("PIKO_DECIDE_BEGIN request=\"\(request)\"")
+            do {
+                actor DraftBox {
+                    var draft: ModelDecider.Draft?
+                    func set(_ d: ModelDecider.Draft) { draft = d }
+                }
+                let box = DraftBox()
+                let report = try await DevelopmentDecisionProbe.run(
+                    request,
+                    descriptors: descriptors,
+                    now: .now
+                ) { instructions, prompt, _ in
+                    let draft = try await DevelopmentFoundationModelsDeciding.generate(
+                        model: SystemLanguageModel.default,
+                        instructions: instructions,
+                        prompt: prompt
+                    )
+                    await box.set(draft)
+                    return draft
+                }
+                let elapsed = clock.now - start
+                let ms = Int(elapsed.components.seconds * 1000 + elapsed.components.attoseconds / 1_000_000_000_000_000)
+                latencies.append(ms)
+                let sourceStr: String = switch report.decision.source {
+                case .model: "model"
+                case .rules(let reason): "rules(\(reason))"
+                }
+                let decisionStr: String = switch report.decision.decision {
+                case .answer(let text): "answer(\(text))"
+                case .ask(let text): "ask(\(text))"
+                case .unknown(let text): "unknown(\(text))"
+                case .act(let steps):
+                    "act[" + steps.map { "\($0.tool):\($0.text)" + ($0.when != nil ? "@when" : "") }.joined(separator: "; ") + "]"
+                }
+                let rawStr: String
+                if let d = await box.draft {
+                    let s = d.steps.map { "\($0.tool):\"\($0.text)\"(\($0.when ?? ""))" }.joined(separator: ",")
+                    rawStr = "kind=\(d.kind) reply=\"\(d.reply)\" steps=[\(s)]"
+                } else {
+                    rawStr = "none"
+                }
+                emit("PIKO_DECIDE ms=\(ms) source=\(sourceStr) request=\"\(request)\" -> \(decisionStr) | raw={\(rawStr)}")
+            } catch {
+                let elapsed = clock.now - start
+                let ms = Int(elapsed.components.seconds * 1000 + elapsed.components.attoseconds / 1_000_000_000_000_000)
+                emit("PIKO_DECIDE_ERROR ms=\(ms) request=\"\(request)\" error=\(error)")
+            }
+            try? await Task.sleep(for: .milliseconds(400))
+        }
+        let sorted = latencies.sorted()
+        let p50 = sorted.isEmpty ? 0 : sorted[sorted.count / 2]
+        let p95 = sorted.isEmpty ? 0 : sorted[min(sorted.count - 1, Int(Double(sorted.count) * 0.95))]
+        emit("PIKO_DECIDE_DONE count=\(prompts.count) p50_ms=\(p50) p95_ms=\(p95)")
+    }
+
     /// Scores the device planner against `scripts/planner-eval.json`, passed as a launch argument.
     static func evaluate(_ json: String, app: AppComposition) async {
         guard let cases = try? JSONDecoder().decode([PlannerEval.Case].self, from: Data(json.utf8)) else {

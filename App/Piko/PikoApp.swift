@@ -80,6 +80,16 @@ struct PikoApp: App {
                         guard !benchmarkStarted else { return }
                         benchmarkStarted = true
                     }
+                    if let probe = defaults.string(forKey: "PikoDeciderProbe") {
+                        guard arguments.contains(Self.uiTestStubFlag) else {
+                            Self.emitLiveActivityProbeLine("PIKO_DECIDE_REFUSED reason=missing_ui_test_stub")
+                            return
+                        }
+                        guard !benchmarkStarted else { return }
+                        benchmarkStarted = true
+                        Task { await PlanProbe.decide(probe, app: app) }
+                        return
+                    }
                     if let eval = defaults.string(forKey: "PikoPlanEval") {
                         guard !benchmarkStarted else { return }
                         benchmarkStarted = true
