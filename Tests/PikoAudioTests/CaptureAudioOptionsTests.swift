@@ -1,5 +1,8 @@
 import Testing
 @testable import PikoAudio
+#if os(iOS)
+import AVFAudio
+#endif
 
 @Suite("Capture audio options")
 struct CaptureAudioOptionsTests {
@@ -26,4 +29,13 @@ struct CaptureAudioOptionsTests {
         ]
         #expect(CaptureAudioPolicy.options == expected)
     }
+
+    #if os(iOS)
+    @Test("On iOS the session really gets .mixWithOthers, so music keeps playing")
+    func iOSSessionOptionsMixWithOthers() {
+        let options = AVAudioSession.CategoryOptions(CaptureAudioPolicy.options)
+        #expect(options.contains(.mixWithOthers))
+        #expect(options == [.mixWithOthers, .allowBluetoothA2DP, .allowBluetoothHFP, .defaultToSpeaker])
+    }
+    #endif
 }
