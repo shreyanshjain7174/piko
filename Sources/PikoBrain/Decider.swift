@@ -161,11 +161,18 @@ public struct ModelDecider: AssistantDeciding {
               !step.tool.lowercased().hasPrefix("memory.") else { return nil }
         let rawText = step.text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !rawText.isEmpty, rawText.unicodeScalars.count <= 240, !rawText.contains("\0") else { return nil }
-        let text = stripToolBoilerplate(rawText, tool: step.tool)
-        guard !text.isEmpty, !PlanRepair.isFillerOnly(text),
-              groundedWords(text, in: evidence) else { return nil }
+        var text = stripToolBoilerplate(rawText, tool: step.tool)
+        var content = text
+        if step.tool == ToolName.maps, let route = PhoneActionParser.maps(from: text), route.isDirections {
+            // A direction verb ("navigate to", "take me to") is maps boilerplate the model may
+            // paraphrase; only the destination is user content and must be grounded.
+            content = route.query
+            text = "directions to \(route.query)"
+        }
+        guard !content.isEmpty, !PlanRepair.isFillerOnly(content),
+              groundedWords(content, in: evidence) else { return nil }
 
-        let index = PlanRepair.clauseIndex(for: text, in: clauses)
+        let index = PlanRepair.clauseIndex(for: content, in: clauses)
         guard index != nil || clauses.count == 1 else { return nil }
         let clause = index.map { clauses[$0] } ?? current
         var when: SpokenWhen?
@@ -262,13 +269,21 @@ public struct ModelDecider: AssistantDeciding {
         return removed.filter { !grammar.contains($0) }.allSatisfy(spoken.contains)
     }
 
+    /// Verb-less direction phrasings are commands for maps.open. Each lead names a destination
+    /// ("directions to …"), so a bare "directions" question never counts as an action.
+    private static let directionLeads = [
+        "navigate ", "directions to ", "directions from ", "directions home",
+        "get directions", "get me directions", "route to ", "how do i get to ", "take me to ",
+    ]
+
     private static func isActionRequest(_ request: String) -> Bool {
         let lowered = normalizedCommand(request)
         return ruleRequest(request) != nil
+            || directionLeads.contains(where: lowered.hasPrefix)
             || ["put ", "add ", "schedule ", "create ", "make ", "run ", "check in ",
                 "nudge ", "ping ", "ask me ", "set ", "start ", "draft ", "send ",
                 "text ", "message ", "sms ", "email ", "mail ",
-                "navigate ", "directions ", "open maps", "map ",
+                "open maps", "map ",
                 "timer ", "play ", "pause", "resume", "stop music", "skip ", "next song",
                 "next track", "previous song", "previous track",
                 "look up ", "lookup ", "find contact", "get contact", "contact ",

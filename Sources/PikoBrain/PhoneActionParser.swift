@@ -185,15 +185,16 @@ public enum PhoneActionParser {
         guard !cleaned.isEmpty else { return nil }
 
         let directionLeads = [
-            "get directions to", "directions to", "navigate to", "route to",
-            "take me to", "drive to", "walk to", "go to",
+            "get me directions to", "get directions to", "directions to", "navigate to", "route to",
+            "how do i get to", "take me to", "drive to", "walk to", "go to",
         ]
         let lowered = cleaned.lowercased()
         for lead in directionLeads {
             if lowered == lead { return nil }
             if lowered.hasPrefix(lead + " ") {
+                // Spoken questions ("How do I get to Cubbon Park?") must not leak "?" into daddr.
                 let destination = String(cleaned.dropFirst(lead.count + 1))
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                    .trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(.init(charactersIn: "?.!")))
                 guard !destination.isEmpty else { return nil }
                 return MapsRequest(query: destination, isDirections: true)
             }

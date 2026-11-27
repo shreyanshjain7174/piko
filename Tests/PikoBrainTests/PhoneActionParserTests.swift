@@ -279,4 +279,65 @@ struct PhoneActionTests {
             Issue.record("Invented destination after boilerplate prefix must be rejected"); return
         }
     }
+
+    @Test func mapsParsesVerblessDirectionPhrasings() throws {
+        for (spoken, place) in [
+            ("Directions to Bengaluru Airport", "Bengaluru Airport"),
+            ("Take me to Cubbon Park", "Cubbon Park"),
+            ("Navigate to Indiranagar", "Indiranagar"),
+            ("Route to MG Road", "MG Road"),
+            ("How do I get to Cubbon Park?", "Cubbon Park"),
+        ] {
+            #expect(PhoneActionParser.maps(from: spoken) == .init(query: place, isDirections: true))
+            let url = try #require(PhoneActionParser.mapsURL(from: spoken))
+            #expect(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
+                    == [URLQueryItem(name: "daddr", value: place)])
+        }
+        #expect(PhoneActionParser.maps(from: "take me to") == nil)
+        #expect(PhoneActionParser.maps(from: "how do I get to ?") == nil)
+    }
+
+    @Test func deciderAcceptsVerblessDirectionsAndRejectsDirectionQuestions() async throws {
+        let tools = [
+            ToolDescriptor(name: ToolName.note, summary: "Save an idea or fact as a private note", risk: .local),
+            ToolDescriptor(name: ToolName.maps, summary: "Open Apple Maps for directions or a place search", risk: .external),
+        ]
+        for (request, stepText, expectedText) in [
+            ("Directions to Bengaluru Airport", "Bengaluru Airport", "Bengaluru Airport"),
+            ("Take me to Cubbon Park", "Take me to Cubbon Park", "directions to Cubbon Park"),
+            // The model paraphrases the verb; only the grounded destination matters.
+            ("Navigate to Cubbon Park", "Open Apple Maps for directions to Cubbon Park", "directions to Cubbon Park"),
+            ("Route to Bengaluru Airport", "route to Bengaluru Airport", "directions to Bengaluru Airport"),
+            ("How do I get to Cubbon Park?", "Cubbon Park", "Cubbon Park"),
+        ] {
+            let result = try await ModelDecider(generate: { _, _, _ in
+                .init(kind: "act", reply: "", steps: [.init(tool: ToolName.maps, text: stepText, when: nil)])
+            }).decide(request, context: .init(), tools: tools, now: now)
+            guard case .act(let calls) = result.decision else {
+                Issue.record("Expected maps.open for \(request), got \(result.decision)"); continue
+            }
+            #expect(calls.count == 1)
+            #expect(calls.first?.tool == ToolName.maps)
+            #expect(calls.first?.text == expectedText)
+            #expect(PhoneActionParser.mapsURL(from: calls[0].text)?.scheme == "maps")
+        }
+
+        // Invented destination is still rejected for a verb-less direction request.
+        let invented = try await ModelDecider(generate: { _, _, _ in
+            .init(kind: "act", reply: "", steps: [.init(tool: ToolName.maps, text: "Take me to Lalbagh", when: nil)])
+        }).decide("Take me to Cubbon Park", context: .init(), tools: tools, now: now)
+        guard case .unknown = invented.decision else {
+            Issue.record("Invented destination must be rejected"); return
+        }
+
+        // "directions" alone is not a maps command.
+        for question in ["What are directions in Swift?", "Directions in Swift?"] {
+            let result = try await ModelDecider(generate: { _, _, _ in
+                .init(kind: "act", reply: "", steps: [.init(tool: ToolName.maps, text: "Swift", when: nil)])
+            }).decide(question, context: .init(), tools: tools, now: now)
+            guard case .unknown = result.decision else {
+                Issue.record("\(question) must not become a maps action, got \(result.decision)"); continue
+            }
+        }
+    }
 }
