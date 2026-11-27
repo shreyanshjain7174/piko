@@ -63,6 +63,9 @@ final class AppComposition {
     /// Set by Home so Talk to Piko from Control Center / Action Button runs the same voice turn.
     var onTalkRequested: (@MainActor () async -> Void)?
     var onStopRequested: (@MainActor () -> Void)?
+    /// Set by the root view so the Island's "Open to confirm" (piko://confirm) lands on Home,
+    /// where the pending read-back waits.
+    var onConfirmRequested: (@MainActor () -> Void)?
     private(set) var lastCaptureLaunchError: String?
 
     #if DEBUG
@@ -317,6 +320,7 @@ final class AppComposition {
         backgroundTurnTask?.cancel()
         backgroundTurnTask = Task { [weak self] in
             let started = Date()
+            let resultBefore = self?.channel.readResult()?.id
             var heardText = ""
             var lastChange = started
             while !Task.isCancelled {
@@ -334,6 +338,10 @@ final class AppComposition {
                 // If Piko came on screen meanwhile, Home owns the session (follow-ups, idle release).
                 if releaseMicrophone, !self.isOnScreen, self.session.currentPhase == .armed {
                     await self.session.disarm()
+                } else if !self.isOnScreen, let result = self.channel.readResult(), result.id != resultBefore {
+                    // The Island stayed up (another surface armed Piko): the request waits for Piko
+                    // to open, so say so. Home picks it up and shows its read-back.
+                    self.liveActivityController.showAssistantTurn(LiveActivityContent.confirmStatus)
                 }
                 return
             }

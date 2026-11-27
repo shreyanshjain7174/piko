@@ -16,6 +16,9 @@ public final class LiveActivityController {
     private var beat = 0
     /// The assistant turn shown alongside Piko's face; nil while only the session shows.
     private var assistant: AssistantIslandStatus?
+    /// Bumped whenever a newer turn starts, so a finished turn's delayed clear can tell it is stale.
+    private var assistantTurn = 0
+    private var assistantClear: Task<Void, Never>?
     /// Steps Piko through blinks and glances while the session runs. The armed audio session keeps
     /// the app alive in the background, so these local updates keep coming with the app closed.
     private var heartbeat: Task<Void, Never>?
@@ -32,7 +35,7 @@ public final class LiveActivityController {
         defer {
             currentPhase = .armed
             currentWords = 0
-            assistant = nil
+            newAssistantTurn()
         }
 
         if let activity, activity.activityState == .active, !endingActivityIDs.contains(activity.id) { return true }
@@ -69,7 +72,7 @@ public final class LiveActivityController {
     public func update(phase: SessionPhase) async {
         if phase != currentPhase { beat = 0 }   // each phase opens on its resting face
         // A new capture starts a new turn: drop the last turn's "done" or "needs you".
-        if phase == .capturing { assistant = nil }
+        if phase == .capturing { newAssistantTurn() }
         currentPhase = phase
         if LiveActivityContent.shouldEndActivity(for: phase) {
             isTidyingOverride = false
@@ -99,11 +102,51 @@ public final class LiveActivityController {
     /// Shows (or clears, with nil) the assistant turn: thinking, needs you, done or failed.
     /// No-ops once the Activity has ended so a late result can never resurrect it.
     public func setAssistant(_ status: AssistantIslandStatus?) async {
-        guard status != assistant else { return }
+        guard applyAssistant(status), activity != nil else { return }
+        await refreshContent()
+    }
+
+    /// A real assistant turn's status, callable from synchronous code (a `didSet`, an intent).
+    /// Thinking opens a new turn. Done and failed clear themselves after
+    /// `LiveActivityContent.assistantClearDelay` unless a newer turn has started by then.
+    /// Only touches an Activity that is already running; never starts one.
+    public func showAssistantTurn(_ status: AssistantIslandStatus?) {
+        guard activity != nil || status == nil else { return }
+        if status == nil || status?.kind == .thinking { assistantTurn &+= 1 }
+        assistantClear?.cancel()
+        assistantClear = nil
+        if let status, let delay = LiveActivityContent.clearDelay(for: status.kind) {
+            let turn = assistantTurn
+            assistantClear = Task { [weak self] in
+                do { try await Task.sleep(for: delay) } catch { return }
+                guard let self, self.assistantTurn == turn, self.assistant == status else { return }
+                await self.setAssistant(nil)
+            }
+        }
+        guard applyAssistant(status), activity != nil else { return }
+        Task { await self.refreshContent() }
+    }
+
+    /// Once Piko is open, "Open to confirm" has done its job; whatever still waits shows in the app.
+    public func clearNeedsConfirm() {
+        guard assistant?.kind == .needsConfirm else { return }
+        showAssistantTurn(nil)
+    }
+
+    /// Stores the status; returns false when nothing changed.
+    private func applyAssistant(_ status: AssistantIslandStatus?) -> Bool {
+        guard status != assistant else { return false }
         if status?.kind != assistant?.kind { beat = 0 }
         assistant = status
-        guard activity != nil else { return }
-        await refreshContent()
+        return true
+    }
+
+    /// A new turn (capture, start or end) invalidates a pending clear of the last one.
+    private func newAssistantTurn() {
+        assistantTurn &+= 1
+        assistantClear?.cancel()
+        assistantClear = nil
+        assistant = nil
     }
 
     #if DEBUG
@@ -115,7 +158,7 @@ public final class LiveActivityController {
     public func end() async {
         heartbeat?.cancel()
         heartbeat = nil
-        assistant = nil
+        newAssistantTurn()
         let ending = Activity<PikoAttributes>.activities.filter { !endingActivityIDs.contains($0.id) }
         endingActivityIDs.formUnion(ending.map(\.id))
         activity = nil

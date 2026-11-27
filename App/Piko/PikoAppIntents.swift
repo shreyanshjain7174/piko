@@ -74,32 +74,53 @@ enum PikoIntentRunner {
         return "I don't have anything saved about that yet."
     }
 
+    /// `island` receives the turn's Live Activity status (thinking, then one outcome). The caller
+    /// decides where it goes; labels are generic so nothing the user said reaches the Island.
     static func ask(
         _ request: String,
         memory: any Memory,
         decider: any AssistantDeciding,
         harness: ToolHarness,
-        now: Date = .now
+        now: Date = .now,
+        island: @MainActor (AssistantIslandStatus) -> Void = { _ in }
     ) async throws -> String {
         let cleaned = request.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleaned.isEmpty else { throw PikoIntentError.emptyInput }
+        island(LiveActivityContent.thinkingStatus)
+        do {
+            let (reply, status) = try await respond(to: cleaned, memory: memory, decider: decider,
+                                                    harness: harness, now: now)
+            island(status)
+            return reply
+        } catch {
+            island(LiveActivityContent.failureStatus)
+            throw error
+        }
+    }
 
+    private static func respond(
+        to cleaned: String,
+        memory: any Memory,
+        decider: any AssistantDeciding,
+        harness: ToolHarness,
+        now: Date
+    ) async throws -> (String, AssistantIslandStatus) {
         if let intent = PersonalIntent.parse(cleaned) {
             switch intent {
             case .ask(let key, let subject):
                 let fact = try await memory.fact(forKey: key)
-                return PersonalAnswer.reply(subject: subject, fact: fact)
+                return (PersonalAnswer.reply(subject: subject, fact: fact), LiveActivityContent.answerStatus)
             case .remember, .forget:
-                return "Open Piko to confirm changes to personal memory."
+                return ("Open Piko to confirm changes to personal memory.", LiveActivityContent.confirmStatus)
             }
         }
 
         if ContextAnswer.recognizes(cleaned) {
             switch try await ContextAnswer(memory: memory).answer(cleaned) {
             case .grounded(let value, let quote, _, _):
-                return "\(value) (from your note: \"\(quote)\")"
+                return ("\(value) (from your note: \"\(quote)\")", LiveActivityContent.answerStatus)
             case .unknown:
-                return "I don't know that yet."
+                return ("I don't know that yet.", LiveActivityContent.answerStatus)
             }
         }
 
@@ -109,14 +130,15 @@ enum PikoIntentRunner {
 
         switch decision.decision {
         case .answer(let reply), .ask(let reply), .unknown(let reply):
-            return reply
+            return (reply, LiveActivityContent.islandStatus(for: decision.decision) ?? LiveActivityContent.answerStatus)
         case .act(let plan):
             guard !plan.isEmpty, plan.count <= harness.maxSteps,
                   plan.allSatisfy({ call in
                       tools.contains(where: { $0.name == call.tool })
                           && !call.tool.lowercased().hasPrefix("memory.")
                   }) else {
-                return "I couldn't safely run that action. Please open Piko and try again."
+                return ("I couldn't safely run that action. Please open Piko and try again.",
+                        LiveActivityContent.failureStatus)
             }
 
             var conversation = Conversation()
@@ -136,13 +158,14 @@ enum PikoIntentRunner {
                     case .skipped(let reason), .failed(let reason): "\(outcome.call.text): \(reason)"
                     }
                 }.joined(separator: ". ")
-                return summary.isEmpty ? "Done." : summary
+                return (summary.isEmpty ? "Done." : summary,
+                        LiveActivityContent.islandStatus(for: reply, plan: plan, outcomes: outcomes))
             case .confirm(let prompt):
-                return "Open Piko to confirm: \(prompt)"
+                return ("Open Piko to confirm: \(prompt)", LiveActivityContent.islandStatus(for: reply, plan: plan))
             case .ask(let question):
-                return "Open Piko to finish this: \(question)"
+                return ("Open Piko to finish this: \(question)", LiveActivityContent.islandStatus(for: reply, plan: plan))
             case .cancelled(let message):
-                return message
+                return (message, LiveActivityContent.islandStatus(for: reply, plan: plan))
             }
         }
     }
@@ -220,11 +243,13 @@ struct AskPikoIntent: AppIntent {
     @MainActor
     func perform() async throws -> some IntentResult & ReturnsValue<String> & ProvidesDialog {
         let app = try AppComposition.shared.get()
+        let island = app.liveActivityController
         let result = try await PikoIntentRunner.ask(
             request,
             memory: app.memory,
             decider: app.decider,
-            harness: app.harness
+            harness: app.harness,
+            island: { island.showAssistantTurn($0) }
         )
         return .result(value: result, dialog: IntentDialog(stringLiteral: result))
     }

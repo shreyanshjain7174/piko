@@ -62,7 +62,9 @@ final class HomeViewModel: ObservableObject {
     @Published private(set) var needsMicrophoneSettings = false
     @Published private(set) var skin: Skin = .cute
     @Published private(set) var microphonePermission = "Not requested"
-    @Published private(set) var assistant: AssistantState?
+    @Published private(set) var assistant: AssistantState? {
+        didSet { if assistant != oldValue { showIsland(Self.islandStatus(for: assistant)) } }
+    }
     @Published private(set) var weeklyDumps = 0
     @Published private(set) var companionPreferences = PikoCompanionPreferences()
     @Published private(set) var companionPreferenceError: String?
@@ -137,6 +139,24 @@ final class HomeViewModel: ObservableObject {
     private func setResponseID(_ id: UUID) {
         responseTransition.rotate()
         responseID = id
+    }
+
+    /// Mirrors the turn to an already-running Live Activity; never starts one.
+    private func showIsland(_ status: AssistantIslandStatus?) {
+        app.liveActivityController.showAssistantTurn(status)
+    }
+
+    /// What the Island says for what Home shows. Labels stay generic (see LiveActivityContent).
+    private static func islandStatus(for state: AssistantState?) -> AssistantIslandStatus? {
+        switch state {
+        case nil: nil
+        case .thinking: LiveActivityContent.thinkingStatus
+        case .answer, .personalAnswer: LiveActivityContent.answerStatus
+        case .clarifying, .contextProposals: LiveActivityContent.confirmStatus
+        case .proposed(let plan, _, let canConfirm):
+            canConfirm ? LiveActivityContent.confirmStatus(for: plan) : LiveActivityContent.confirmStatus
+        case .done(let outcomes): LiveActivityContent.islandStatus(for: outcomes)
+        }
     }
 
     private func resetResponseID() {
@@ -230,6 +250,8 @@ final class HomeViewModel: ObservableObject {
             return
         }
         isCompanionActive = active
+        // Home is on screen: an "Open to confirm" from Siri or a background turn has landed.
+        if active { app.liveActivityController.clearNeedsConfirm() }
         if !active {
             responseTask?.cancel()
             proposalTask?.cancel()
@@ -1198,6 +1220,7 @@ final class HomeViewModel: ObservableObject {
                 switch decision.decision {
                 case .answer(let answer), .unknown(let answer):
                     assistant = .answer(answer)
+                    showIsland(LiveActivityContent.islandStatus(for: decision.decision))
                     recordExchange(user: result.shipped, reply: answer, requestID: requestID, session: session)
                     await recordTurn(.answer(answer), captureID: result.id,
                                      requestID: requestID, session: session)
@@ -1223,6 +1246,7 @@ final class HomeViewModel: ObservableObject {
                           }) else {
                         engineCaption = "Rules · Unregistered model action"
                         assistant = .answer("I couldn't safely run that action. Please try again.")
+                        showIsland(LiveActivityContent.failureStatus)
                         let answer = "I couldn't safely run that action. Please try again."
                         recordExchange(user: result.shipped, reply: answer,
                                        requestID: requestID, session: session)
@@ -1250,6 +1274,7 @@ final class HomeViewModel: ObservableObject {
             assistant = nil
             engineCaption = nil
             self.error = "I couldn't check your saved information just now. Please try again."
+            showIsland(LiveActivityContent.failureStatus)
             await finishTurn(requestID: requestID)
         }
     }
@@ -1353,6 +1378,7 @@ final class HomeViewModel: ObservableObject {
                 }
                 ?? "I couldn't check your saved facts just now. Please try again."
             assistant = .personalAnswer(answer, source: nil)
+            showIsland(LiveActivityContent.failureStatus)
             recordExchange(user: capture.shipped, reply: answer,
                            requestID: requestID, session: session)
             await recordTurn(

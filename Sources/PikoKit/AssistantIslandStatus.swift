@@ -38,7 +38,7 @@ public struct AssistantIslandStatus: Codable, Hashable, Sendable {
 
     public static let maxLabelLength = 40
 
-    /// Opens Piko so the user can confirm. Handled in the app by foregrounding only.
+    /// Opens Piko on Home, where the pending read-back waits for a yes.
     public static let confirmURL = URL(string: "piko://confirm")
 
     public let kind: Kind

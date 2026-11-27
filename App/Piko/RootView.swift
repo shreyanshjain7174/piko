@@ -66,6 +66,7 @@ private struct PikoRootContent: View {
                 homeTab.wrappedValue = .home
                 await model?.talk()
             }
+            app.onConfirmRequested = { homeTab.wrappedValue = .home }
         }
     }
 }

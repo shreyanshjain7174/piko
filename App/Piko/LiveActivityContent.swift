@@ -41,62 +41,132 @@ public enum LiveActivityContent {
     }
 
     // MARK: - Assistant turn
+    //
+    // The ContentState is mirrored to the Lock Screen, Watch, CarPlay and Mac, so these labels never
+    // carry the user's request, a note body, message text, a contact's details or a model answer.
+    // Every label is a fixed phrase or the content-free head of a tool's own read-back.
 
     /// Shown the moment a request goes to the model.
-    public static let thinkingStatus = AssistantIslandStatus(kind: .thinking, label: "Thinking…")
+    public static let thinkingStatus = AssistantIslandStatus(kind: .thinking, label: "Thinking")
 
-    /// Shown when the turn threw before Piko could say anything.
+    /// Shown for any answer, whatever it says.
+    public static let answerStatus = AssistantIslandStatus(kind: .done, label: "Answer ready")
+
+    /// Shown when Piko waits on the user in the app: a confirm or a question.
+    public static let confirmStatus = AssistantIslandStatus(kind: .needsConfirm, label: "Open to confirm")
+
+    /// Shown when a message or email draft waits for a yes.
+    public static let draftStatus = AssistantIslandStatus(kind: .needsConfirm, label: "Draft ready to send")
+
+    /// Shown when the turn threw, or the model could not help, before Piko could say anything.
     public static let failureStatus = AssistantIslandStatus(kind: .failed, label: "That didn't work")
+
+    /// Shown when the user said no to a proposed action.
+    public static let cancelledStatus = AssistantIslandStatus(kind: .done, label: "Cancelled")
+
+    /// How long a finished turn stays on the Island before Piko goes back to its face.
+    public static let assistantClearDelay: Duration = .seconds(6)
+
+    /// `assistantClearDelay` for done and failed; nil for states that wait (thinking, needs you).
+    public static func clearDelay(for kind: AssistantIslandStatus.Kind) -> Duration? {
+        switch kind {
+        case .done, .failed: assistantClearDelay
+        case .thinking, .needsConfirm: nil
+        }
+    }
 
     /// The island status for a decision that needs no tool run. `nil` for `.act`, whose status
     /// comes from the conversation and the tool outcomes instead.
     public static func islandStatus(for decision: Decision) -> AssistantIslandStatus? {
         switch decision {
-        case .answer(let text): AssistantIslandStatus(kind: .done, label: text)
-        case .ask(let text): AssistantIslandStatus(kind: .needsConfirm, label: text)
-        case .unknown(let text): AssistantIslandStatus(kind: .failed, label: text)
+        case .answer: answerStatus
+        case .ask: confirmStatus
+        case .unknown: failureStatus
         case .act: nil
         }
     }
 
     /// The island status after `Conversation.begin` (and, for `.run`, the harness outcomes).
     /// A confirm or a question means Piko is waiting on the user; any failed step wins over done.
-    public static func islandStatus(for reply: Conversation.Reply, outcomes: [ToolOutcome] = []) -> AssistantIslandStatus {
+    public static func islandStatus(for reply: Conversation.Reply, plan: [ToolCall] = [],
+                                    outcomes: [ToolOutcome] = []) -> AssistantIslandStatus {
         switch reply {
-        case .confirm(let prompt):
-            return AssistantIslandStatus(kind: .needsConfirm, label: confirmLabel(from: prompt))
-        case .ask(let question):
-            return AssistantIslandStatus(kind: .needsConfirm, label: question)
-        case .cancelled(let text):
-            return AssistantIslandStatus(kind: .done, label: text)
-        case .run(let text):
-            for outcome in outcomes {
-                if case .failed(let message) = outcome.status {
-                    return AssistantIslandStatus(kind: .failed, label: message)
-                }
-            }
-            for outcome in outcomes {
-                if case .done(let message) = outcome.status {
-                    return AssistantIslandStatus(kind: .done, label: message)
-                }
-            }
-            for outcome in outcomes {
-                if case .skipped(let message) = outcome.status {
-                    return AssistantIslandStatus(kind: .failed, label: message)
-                }
-            }
-            return AssistantIslandStatus(kind: .done, label: text)
+        case .confirm: confirmStatus(for: plan)
+        case .ask: confirmStatus
+        case .cancelled: cancelledStatus
+        case .run: islandStatus(for: outcomes)
         }
     }
 
-    /// Turns the spoken read-back "I'll set a 10 minute timer. Shall I go ahead?" into the
-    /// island's "Set a 10 minute timer?". Anything else is shown as-is.
-    public static func confirmLabel(from prompt: String) -> String {
-        let lead = "I'll "
-        let tail = ". Shall I go ahead?"
-        guard prompt.hasPrefix(lead), prompt.hasSuffix(tail) else { return prompt }
-        let core = prompt.dropFirst(lead.count).dropLast(tail.count)
-        guard let first = core.first else { return prompt }
-        return first.uppercased() + core.dropFirst() + "?"
+    /// What waits for a yes: a message or email draft says so; anything else just asks to open Piko.
+    public static func confirmStatus(for plan: [ToolCall]) -> AssistantIslandStatus {
+        plan.contains { $0.tool == ToolName.message || $0.tool == ToolName.mail } ? draftStatus : confirmStatus
+    }
+
+    /// The island status for a finished tool run. Any failure wins, then done, then a skipped step.
+    public static func islandStatus(for outcomes: [ToolOutcome]) -> AssistantIslandStatus {
+        for outcome in outcomes {
+            if case .failed(let message) = outcome.status {
+                return AssistantIslandStatus(kind: .failed, label: failureLabel(from: message))
+            }
+        }
+        for outcome in outcomes {
+            if case .done(let message) = outcome.status {
+                return AssistantIslandStatus(kind: .done, label: doneLabel(from: message, tool: outcome.call.tool))
+            }
+        }
+        for outcome in outcomes {
+            if case .skipped(let message) = outcome.status {
+                return AssistantIslandStatus(kind: .failed, label: failureLabel(from: message))
+            }
+        }
+        return AssistantIslandStatus(kind: .done, label: "Done")
+    }
+
+    /// Content-free heads of the tools' read-backs. "Reminder added: buy milk" shows as
+    /// "Reminder added". Longer heads come first where one head starts another.
+    private static let doneLabels: [(prefix: String, label: String)] = [
+        ("Note saved", "Note saved"),
+        ("Journal entry saved", "Journal entry saved"),
+        ("Reminder added", "Reminder added"),
+        ("Added to calendar", "Added to calendar"),
+        ("Piko will check in", "Check-in scheduled"),
+        ("Running shortcut", "Shortcut started"),
+        ("Remembered", "Remembered"),
+        ("Forgot", "Forgotten"),
+        ("Saved context fact", "Saved"),
+        ("Message sent", "Message sent"),
+        ("Message draft cancelled", "Message draft cancelled"),
+        ("Message draft closed", "Message draft closed"),
+        ("Email sent", "Email sent"),
+        ("Email saved to drafts", "Email saved to drafts"),
+        ("Email draft cancelled", "Email draft cancelled"),
+        ("Email draft closed", "Email draft closed"),
+        ("Opened email draft", "Email draft opened"),
+        ("Opened directions to", "Directions open in Maps"),
+        ("Timer set", "Timer set"),
+        ("Music paused", "Music paused"),
+        ("Music resumed", "Music resumed"),
+        ("Skipped to next track", "Skipped to next track"),
+        ("Went back to previous track", "Went back a track"),
+        ("Playing", "Playing music"),
+    ]
+
+    /// For tools whose read-back has no safe head of its own.
+    private static let doneLabelsByTool: [String: String] = [
+        ToolName.maps: "Opened in Maps",
+        ToolName.contact: "Contact found",
+    ]
+
+    /// A done read-back cut to its content-free head; "Done" when Piko does not know the shape.
+    public static func doneLabel(from message: String, tool: String) -> String {
+        doneLabels.first { message.hasPrefix($0.prefix) }?.label ?? doneLabelsByTool[tool] ?? "Done"
+    }
+
+    /// Failure reasons are Piko's own sentences; one that quotes or lists something the user said
+    /// ("I couldn't find "…" in your library") falls back to the generic failure.
+    public static func failureLabel(from message: String) -> String {
+        let quoting = CharacterSet(charactersIn: "\"“”:")
+        return message.rangeOfCharacter(from: quoting) == nil ? message : failureStatus.label
     }
 }

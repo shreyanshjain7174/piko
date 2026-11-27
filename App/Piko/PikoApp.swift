@@ -58,14 +58,14 @@ struct PikoApp: App {
                     }
                 }
                 #endif
-                // The Island's "Open to confirm" (piko://confirm): opening Piko is the whole job,
-                // the read-back is waiting in the app.
+                // The Island's "Open to confirm" (piko://confirm): land on Home, where the
+                // pending read-back waits.
                 .onOpenURL { url in
+                    guard url == AssistantIslandStatus.confirmURL else { return }
                     #if DEBUG
-                    if url == AssistantIslandStatus.confirmURL {
-                        print("PIKO_ISLAND open_url=\(url.absoluteString)")
-                    }
+                    print("PIKO_ISLAND open_url=\(url.absoluteString)")
                     #endif
+                    if case .success(let app) = AppComposition.shared { app.onConfirmRequested?() }
                 }
         }
             .onChange(of: scenePhase, initial: true) { _, newPhase in

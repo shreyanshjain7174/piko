@@ -430,7 +430,7 @@ enum PlanProbe {
                         outcomes = await app.harness.run(plan, approve: { _ in false })
                     }
                     detail += " outcomes=" + outcomes.map { "\($0.call.tool)=\($0.status)" }.joined(separator: ",")
-                    status = LiveActivityContent.islandStatus(for: reply, outcomes: outcomes)
+                    status = LiveActivityContent.islandStatus(for: reply, plan: plan, outcomes: outcomes)
                 }
             } catch {
                 detail = "error=\(error)"
