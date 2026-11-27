@@ -60,6 +60,10 @@ private struct PikoRootContent: View {
             model.refresh()
             model.setCompanionActive(scenePhase == .active && screen == .home)
         }
+        .onChange(of: model.canSubmitRequest) { _, canSubmit in
+            // A queued ask that arrived while Home was busy runs once Home is free.
+            if canSubmit { Task { await app.handlePendingAsk() } }
+        }
         .onAppear {
             let homeTab = $selection
             app.onTalkRequested = { [weak model] in
@@ -67,9 +71,11 @@ private struct PikoRootContent: View {
                 await model?.talk()
             }
             app.onConfirmRequested = { homeTab.wrappedValue = .home }
-            app.onAskRequested = { [weak model] text in
+            app.onAskRequested = { [weak model] text, accepted in
+                // Busy: leave the ask queued; the canSubmitRequest change above retries it.
+                guard let model, model.canSubmitRequest else { return }
                 homeTab.wrappedValue = .home
-                _ = await model?.submitTypedRequest(text)
+                _ = await model.submitTypedRequest(text, accepted: accepted)
             }
             Task { await app.handlePendingAsk() }
         }

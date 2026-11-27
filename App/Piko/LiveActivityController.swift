@@ -108,14 +108,15 @@ public final class LiveActivityController {
 
     /// A real assistant turn's status, callable from synchronous code (a `didSet`, an intent).
     /// Thinking opens a new turn. Done and failed clear themselves after
-    /// `LiveActivityContent.assistantClearDelay` unless a newer turn has started by then.
+    /// `LiveActivityContent.assistantClearDelay` unless a newer turn has started by then; a
+    /// needs-you `queuedForHome` clears the same way when its queued ask expires.
     /// Only touches an Activity that is already running; never starts one.
-    public func showAssistantTurn(_ status: AssistantIslandStatus?) {
+    public func showAssistantTurn(_ status: AssistantIslandStatus?, queuedForHome: Bool = false) {
         guard activity != nil || status == nil else { return }
         if status == nil || status?.kind == .thinking { assistantTurn &+= 1 }
         assistantClear?.cancel()
         assistantClear = nil
-        if let status, let delay = LiveActivityContent.clearDelay(for: status.kind) {
+        if let status, let delay = LiveActivityContent.clearDelay(for: status.kind, queuedForHome: queuedForHome) {
             let turn = assistantTurn
             assistantClear = Task { [weak self] in
                 do { try await Task.sleep(for: delay) } catch { return }
@@ -131,6 +132,13 @@ public final class LiveActivityController {
     public func clearNeedsConfirm() {
         guard assistant?.kind == .needsConfirm else { return }
         showAssistantTurn(nil)
+    }
+
+    /// Whether any Piko Activity is running, including one adopted from an earlier launch.
+    public var hasRunningActivity: Bool {
+        Activity<PikoAttributes>.activities.contains {
+            $0.activityState == .active && !endingActivityIDs.contains($0.id)
+        }
     }
 
     /// Stores the status; returns false when nothing changed.

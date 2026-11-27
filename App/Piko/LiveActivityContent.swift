@@ -67,11 +67,18 @@ public enum LiveActivityContent {
     /// How long a finished turn stays on the Island before Piko goes back to its face.
     public static let assistantClearDelay: Duration = .seconds(6)
 
-    /// `assistantClearDelay` for done and failed; nil for states that wait (thinking, needs you).
-    public static func clearDelay(for kind: AssistantIslandStatus.Kind) -> Duration? {
+    /// A needs-you whose request was queued for Home stays only as long as that queued ask, so
+    /// "Open to confirm" never outlives the card it opens.
+    public static let queuedAskClearDelay: Duration = .seconds(CaptureLaunchRequest.askLifetime)
+
+    /// `assistantClearDelay` for done and failed. A needs-you queued for Home clears with its
+    /// queued ask; one Home shows itself, and thinking, wait (nil).
+    public static func clearDelay(for kind: AssistantIslandStatus.Kind,
+                                  queuedForHome: Bool = false) -> Duration? {
         switch kind {
         case .done, .failed: assistantClearDelay
-        case .thinking, .needsConfirm: nil
+        case .needsConfirm: queuedForHome ? queuedAskClearDelay : nil
+        case .thinking: nil
         }
     }
 

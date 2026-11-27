@@ -162,6 +162,18 @@ struct LiveActivityContentTests {
         #expect(LiveActivityContent.clearDelay(for: .needsConfirm) == nil)
     }
 
+    @Test func aQueuedNeedsYouClearsWhenItsQueuedAskExpires() {
+        #expect(LiveActivityContent.queuedAskClearDelay == .seconds(CaptureLaunchRequest.askLifetime))
+        #expect(LiveActivityContent.clearDelay(for: .needsConfirm, queuedForHome: true)
+                == .seconds(CaptureLaunchRequest.askLifetime))
+        // Home's own card waits as long as Home shows it.
+        #expect(LiveActivityContent.clearDelay(for: .needsConfirm, queuedForHome: false) == nil)
+        // Queuing changes nothing for the other kinds.
+        #expect(LiveActivityContent.clearDelay(for: .done, queuedForHome: true) == .seconds(6))
+        #expect(LiveActivityContent.clearDelay(for: .failed, queuedForHome: true) == .seconds(6))
+        #expect(LiveActivityContent.clearDelay(for: .thinking, queuedForHome: true) == nil)
+    }
+
     @Test func aSiriTurnIsQueuedForHomeOnlyWhenItWaitsOnTheUser() {
         let timer = ToolCall(tool: ToolName.timer, text: "10 minutes")
         let message = ToolCall(tool: ToolName.message, text: "On my way")

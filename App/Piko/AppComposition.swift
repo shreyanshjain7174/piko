@@ -58,6 +58,13 @@ final class AppComposition {
     private var armRequestID = UUID()
     /// Ends a turn started off screen by `StartDictationIntent`; Home's pause watch is not running.
     private var backgroundTurnTask: Task<Void, Never>?
+    /// A background turn is deciding its transcript; another Talk waits until it is done.
+    private var isDecidingBackgroundTurn = false
+    /// A background turn armed the microphone and still holds it (the Island shows its outcome).
+    /// A Talk that arrives meanwhile takes over releasing it.
+    private var backgroundTurnOwnsMicrophone = false
+    /// Turns already decided off screen. Home leaves those, and stale results, alone.
+    private(set) var resultPickup = ResultPickup()
 
     var onCaptureLaunchError: (@MainActor (String) -> Void)?
     /// Set by Home so Talk to Piko from Control Center / Action Button runs the same voice turn.
@@ -66,8 +73,9 @@ final class AppComposition {
     /// Set by the root view so the Island's "Open to confirm" (piko://confirm) lands on Home,
     /// where the pending read-back waits.
     var onConfirmRequested: (@MainActor () -> Void)?
-    /// Set by Home so a queued Siri "Ask Piko" re-runs there to its confirm card or question.
-    var onAskRequested: (@MainActor (String) async -> Void)?
+    /// Set by Home so a queued "Ask Piko" re-runs there to its confirm card or question. Home calls
+    /// `accepted` once it takes the request; only then does the ask leave the store.
+    var onAskRequested: (@MainActor (String, _ accepted: @escaping @MainActor () -> Void) async -> Void)?
     private(set) var lastCaptureLaunchError: String?
 
     #if DEBUG
@@ -241,6 +249,7 @@ final class AppComposition {
         guard UIApplication.shared.applicationState == .active else { throw PikoError.notForeground }
         let requestID = UUID()
         armRequestID = requestID
+        backgroundTurnOwnsMicrophone = false   // Piko is on screen: Home owns the session now.
         let allowed = await AVAudioApplication.requestRecordPermission()
         try Task.checkCancellation()
         guard armRequestID == requestID else { throw CancellationError() }
@@ -268,8 +277,14 @@ final class AppComposition {
     }
 
     /// Leaves a request that `handlePendingCaptureRequest()` consumes once Piko is active.
+    /// The store has one slot, so Talk (the user's newest request) replaces a queued ask. That is
+    /// deliberate: the ask's "Open to confirm" goes with it, so the Island never points at nothing.
     func queueTalkOnScreen() throws {
         guard let store = captureLaunchRequestStore else { throw PikoError.sharedContainerUnavailable }
+        if store.pending()?.ask != nil {
+            print("AppComposition: Talk to Piko replaces a queued ask")
+            liveActivityController.clearNeedsConfirm()
+        }
         try store.write(CaptureLaunchRequest())
     }
 
@@ -285,7 +300,37 @@ final class AppComposition {
         }
     }
 
-    /// Home calls this once it can take a queued ask that arrived before it appeared (cold launch).
+    /// The Island status of a turn decided off Home (Siri "Ask Piko" or a background Talk). A needs-you
+    /// status means the request was queued for Home, so it clears when that queued ask expires.
+    func showOffScreenTurn(_ status: AssistantIslandStatus) {
+        liveActivityController.showAssistantTurn(status, queuedForHome: LiveActivityContent.queuesForHome(status))
+    }
+
+    /// Decides a finished background turn the way Siri's "Ask Piko" does: local tools run, external
+    /// ones are never approved, and a turn that needs the user is queued for Home. The result is
+    /// marked handled first, so Home never runs it again. Returns the reply, nil if it threw.
+    @discardableResult
+    func decideOffScreen(_ result: CaptureResult) async -> String? {
+        resultPickup.markHandled(result.id)
+        isDecidingBackgroundTurn = true
+        defer { isDecidingBackgroundTurn = false }
+        do {
+            return try await PikoIntentRunner.ask(
+                result.shipped, memory: memory, decider: decider, harness: harness,
+                island: { self.showOffScreenTurn($0) },
+                queueForHome: { text in
+                    // Stop during the decision drops the turn; do not leave it waiting for Home.
+                    guard !Task.isCancelled else { return }
+                    self.queueAskForHome(text)
+                })
+        } catch {
+            print("AppComposition: background turn could not be decided (\(type(of: error)))")
+            return nil
+        }
+    }
+
+    /// Home calls this once it can take a queued ask: when it appears (cold launch) and when it is
+    /// free again after refusing one while busy.
     func handlePendingAsk() async {
         guard captureLaunchRequestStore?.pending()?.ask != nil else { return }
         await handlePendingCaptureRequest()
@@ -296,7 +341,9 @@ final class AppComposition {
     /// Activity comes first because the system stops a recording without one, then the microphone,
     /// then capture. Any refusal undoes what started so the intent can continue in the foreground.
     func talkInBackground() async -> TalkLaunch.Attempt {
-        if session.currentPhase == .capturing || captureCoordinator.isTidying { return .busy }
+        if session.currentPhase == .capturing || captureCoordinator.isTidying || isDecidingBackgroundTurn {
+            return .busy
+        }
         #if DEBUG
         if UserDefaults.standard.string(forKey: "PikoBenchmarkFixtureManifest") != nil
             || UserDefaults.standard.string(forKey: "PikoBenchmarkFixture") != nil {
@@ -307,12 +354,18 @@ final class AppComposition {
         guard AVAudioApplication.shared.recordPermission == .granted else { return .refused }
         let requestID = UUID()
         armRequestID = requestID
-        let wasIdle = session.currentPhase == .idle
+        // A previous background turn still holding the microphone hands its release to this one.
+        let wasIdle = session.currentPhase == .idle || backgroundTurnOwnsMicrophone
+        backgroundTurnTask?.cancel()
+        backgroundTurnTask = nil
         var showedActivity = false
+        var createdActivity = false
         do {
             try await transcriber.prepare(locale: Locale(identifier: "en-IN"), allowDownload: false)
             guard armRequestID == requestID else { return .stopped }
+            let hadActivity = liveActivityController.hasRunningActivity
             showedActivity = await liveActivityController.start(skin: channel.readState()?.skin ?? .cute)
+            createdActivity = showedActivity && !hadActivity
             guard showedActivity else { throw PikoError.audioUnavailable }
             guard armRequestID == requestID else { throw CancellationError() }
             if session.currentPhase == .idle { try await session.arm(fromSystemIntent: true) }
@@ -328,16 +381,20 @@ final class AppComposition {
             print("AppComposition: background Talk to Piko \(stopped ? "stopped" : "refused") (\(type(of: error)))")
             if session.currentPhase == .capturing { await captureCoordinator.cancelCapture() }
             if wasIdle, session.currentPhase != .idle { await session.disarm() }
-            if showedActivity { await liveActivityController.end() }
+            if wasIdle { backgroundTurnOwnsMicrophone = false }
+            // Only end an Activity this turn owns: one a keyboard-armed session already had stays,
+            // like its microphone.
+            if showedActivity, wasIdle || createdActivity { await liveActivityController.end() }
             return stopped ? .stopped : .refused
         }
     }
 
-    /// Nobody is watching the screen, so end the turn on a pause the way Home does. If this turn
-    /// armed the session, release the microphone so the Live Activity ends and other audio returns
-    /// to normal; a session the keyboard armed stays as it was.
+    /// Nobody is watching the screen, so end the turn on a pause the way Home does, then finish it
+    /// with `finishBackgroundTurn`. Whether the keyboard or this turn armed the session, the turn
+    /// is decided the same way; only who releases the microphone differs.
     private func watchBackgroundTurn(after baseline: CaptureDraft?, releaseMicrophone: Bool) {
         backgroundTurnTask?.cancel()
+        backgroundTurnOwnsMicrophone = releaseMicrophone
         backgroundTurnTask = Task { [weak self] in
             let started = Date()
             let resultBefore = self?.channel.readResult()?.id
@@ -355,17 +412,40 @@ final class AppComposition {
                 guard EndOfTurn.shouldStop(heard: heard, quietFor: now.timeIntervalSince(lastChange),
                                            waited: now.timeIntervalSince(started)) else { continue }
                 await self.captureCoordinator.stopCapture()
-                // If Piko came on screen meanwhile, Home owns the session (follow-ups, idle release).
-                if releaseMicrophone, !self.isOnScreen, self.session.currentPhase == .armed {
-                    await self.session.disarm()
-                } else if !self.isOnScreen, let result = self.channel.readResult(), result.id != resultBefore {
-                    // The Island stayed up (another surface armed Piko): the request waits for Piko
-                    // to open, so say so. Home picks it up and shows its read-back.
-                    self.liveActivityController.showAssistantTurn(LiveActivityContent.confirmStatus)
-                }
+                await self.finishBackgroundTurn(after: resultBefore, releaseMicrophone: releaseMicrophone)
                 return
             }
         }
+    }
+
+    /// The transcript is final. Decide it before anything is released (the armed microphone keeps
+    /// Piko running), show the outcome on the Island, keep the Island up for the same
+    /// `assistantClearDelay` a done or failed status shows, then release the microphone if this
+    /// turn armed it. A keyboard-armed session keeps its Island; the status clears on its own.
+    private func finishBackgroundTurn(after resultBefore: UUID?, releaseMicrophone: Bool) async {
+        // If Piko came on screen meanwhile, Home owns the session and decides the result itself.
+        guard !isOnScreen else {
+            backgroundTurnOwnsMicrophone = false
+            return
+        }
+        if let result = channel.readResult(), result.id != resultBefore {
+            await decideOffScreen(result)
+            guard !Task.isCancelled else { return }
+            if isOnScreen {
+                // Piko opened during the decision: a turn that needs the user lands on its card now.
+                backgroundTurnOwnsMicrophone = false
+                await handlePendingAsk()
+                return
+            }
+            if releaseMicrophone {
+                try? await Task.sleep(for: LiveActivityContent.assistantClearDelay)
+                guard !Task.isCancelled else { return }
+            }
+        }
+        if releaseMicrophone, !isOnScreen, session.currentPhase == .armed {
+            await session.disarm()
+        }
+        backgroundTurnOwnsMicrophone = false
     }
 
     /// Stop from the Live Activity: end any capture, release the microphone and remove the
@@ -374,6 +454,7 @@ final class AppComposition {
         armRequestID = UUID()
         backgroundTurnTask?.cancel()
         backgroundTurnTask = nil
+        backgroundTurnOwnsMicrophone = false
         onStopRequested?()
         if session.currentPhase == .capturing || captureCoordinator.isTidying {
             await captureCoordinator.stopCapture(endSession: true)
@@ -494,11 +575,12 @@ final class AppComposition {
             return
         }
 
-        // A queued Siri ask re-runs on Home as a typed request: no microphone, nothing approved.
+        // A queued ask re-runs on Home as a typed request: no microphone, nothing approved. It leaves
+        // the store only once Home accepted it. Home not up yet: it calls handlePendingAsk() when it
+        // appears. Home busy: the ask stays, and Home calls handlePendingAsk() once it is free.
         if let ask = request.ask {
-            guard let onAskRequested else { return }   // Home not up yet; it calls handlePendingAsk().
-            store.clear(id: request.id)
-            await onAskRequested(ask)
+            guard let onAskRequested else { return }
+            await onAskRequested(ask) { store.clear(id: request.id) }
             return
         }
 

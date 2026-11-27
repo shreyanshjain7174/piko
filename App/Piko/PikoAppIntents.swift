@@ -247,13 +247,12 @@ struct AskPikoIntent: AppIntent {
     @MainActor
     func perform() async throws -> some IntentResult & ReturnsValue<String> & ProvidesDialog {
         let app = try AppComposition.shared.get()
-        let island = app.liveActivityController
         let result = try await PikoIntentRunner.ask(
             request,
             memory: app.memory,
             decider: app.decider,
             harness: app.harness,
-            island: { island.showAssistantTurn($0) },
+            island: { app.showOffScreenTurn($0) },
             queueForHome: { app.queueAskForHome($0) }
         )
         return .result(value: result, dialog: IntentDialog(stringLiteral: result))

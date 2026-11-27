@@ -443,7 +443,10 @@ final class HomeViewModel: ObservableObject {
         clarification = nil
     }
 
-    func submitTypedRequest(_ request: String) async -> Bool {
+    /// `accepted` runs once Home takes the request, before any work starts; a refused request never
+    /// calls it. A queued ask uses it to leave the store only when Home really has it.
+    func submitTypedRequest(_ request: String,
+                            accepted: (@MainActor () -> Void)? = nil) async -> Bool {
         let request = request.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !request.isEmpty else {
             notice = "Tell Piko what you would like help with."
@@ -453,6 +456,7 @@ final class HomeViewModel: ObservableObject {
             notice = "Finish or stop the current request before starting another."
             return false
         }
+        accepted?()
         if let card = proposalCard {
             // Typed input cannot confirm a card that belongs to a voice session.
             if card.session == nil && Self.isCardYes(request) {
@@ -606,7 +610,8 @@ final class HomeViewModel: ObservableObject {
         if let result = channel.readResult(), result.id != lastResultID {
             lastResultID = result.id
             text = result.shipped
-            if !app.captureCoordinator.lastCaptureFromKeyboard {
+            // Not one a background turn already decided, and not one from long ago.
+            if !app.captureCoordinator.lastCaptureFromKeyboard, app.resultPickup.shouldDecide(result) {
                 Task { await self.respond(to: result) }
             }
         }
@@ -626,7 +631,7 @@ final class HomeViewModel: ObservableObject {
             if signal == .resultReady, let result = channel.readResult(), result.id != lastResultID {
                 lastResultID = result.id
                 text = result.shipped
-                if !app.captureCoordinator.lastCaptureFromKeyboard {
+                if !app.captureCoordinator.lastCaptureFromKeyboard, app.resultPickup.shouldDecide(result) {
                     Task { await self.respond(to: result) }
                 }
             }
