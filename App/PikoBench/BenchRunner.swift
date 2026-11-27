@@ -3,6 +3,7 @@ import Foundation
 import FoundationModels
 import PikoBrain
 import PikoKit
+import UIKit
 
 /// Which model a launch benchmarks, parsed from `-bench <provider>`.
 enum BenchProvider: Equatable {
@@ -79,11 +80,13 @@ enum BenchRunner {
             if let raw = arguments.rawProvider {
                 emit("PIKO_BENCH_UNAVAILABLE label=\(String(reflecting: raw)) reason=\"unknown provider\"")
                 emit("PIKO_BENCH_DONE label=\(String(reflecting: raw)) status=unavailable")
-                exit(0)
+                finish()
             }
             status.append("Launch with -bench afm|afm-advanced|mlx:<name>|remote [-benchCount N]")
             return
         }
+        // An auto-lock suspends the app mid-run (seen on device as a SIGKILL or a stalled remote run).
+        UIApplication.shared.isIdleTimerDisabled = true
 
         let prompts = Array(DecisionBenchmark.prompts.prefix(arguments.count ?? DecisionBenchmark.prompts.count))
         emit("PIKO_BENCH_START provider=\(String(reflecting: arguments.rawProvider ?? "")) prompts=\(prompts.count) "
@@ -98,16 +101,17 @@ enum BenchRunner {
         case .unavailable(let label, let reason):
             emit("PIKO_BENCH_UNAVAILABLE label=\(String(reflecting: label)) reason=\(String(reflecting: reason))")
             emit("PIKO_BENCH_DONE label=\(String(reflecting: label)) status=unavailable load_ms=\(prepareMs)")
-            exit(0)
+            finish()
         case .ready(let label, let generate):
             // Cold start belongs to load, not prompt 1: AFM loads lazily and MLX `preload()` skips the
             // Metal shader JIT. One discarded generation through the same closure pays both here.
+            emit("PIKO_BENCH_BEGIN warmup prompt=\(String(reflecting: warmUpPrompt.text))")
             let warmUp: DecisionBenchmark.Record
             do {
                 warmUp = try await DecisionBenchmark.evaluate(warmUpPrompt, generate: generate)
             } catch {
                 emit("PIKO_BENCH_ERROR label=\(String(reflecting: label)) error=\(String(reflecting: "\(error)"))")
-                exit(0)
+                finish()
             }
             let loadMs = milliseconds(clock.now - loadStart)
             let afterLoad = MemoryFootprint.sample()
@@ -118,6 +122,7 @@ enum BenchRunner {
             var records: [DecisionBenchmark.Record] = []
             for (offset, prompt) in prompts.enumerated() {
                 if offset > 0 { try? await Task.sleep(for: callSpacing) }
+                emit("PIKO_BENCH_BEGIN \(offset + 1)/\(prompts.count) prompt=\(String(reflecting: prompt.text))")
                 let capture = DraftCapture()
                 let record: DecisionBenchmark.Record
                 do {
@@ -146,8 +151,14 @@ enum BenchRunner {
             emit("PIKO_BENCH_DONE label=\(String(reflecting: label)) passed=\(summary.passed)/\(summary.total) "
                  + "p50_ms=\(summary.p50Ms) p95_ms=\(summary.p95Ms) load_ms=\(loadMs) "
                  + "footprint_after_load_mb=\(afterLoad.currentMB) peak_mb=\(end.peakMB)")
-            exit(0)
+            finish()
         }
+    }
+
+    /// Ends the run: restores the idle timer, then exits so `devicectl --console` returns.
+    private static func finish() -> Never {
+        UIApplication.shared.isIdleTimerDisabled = false
+        exit(0)
     }
 
     private static func prepare(_ provider: BenchProvider, emit: (String) -> Void) async -> BenchPreparation {
