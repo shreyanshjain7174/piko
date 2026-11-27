@@ -1,4 +1,5 @@
 import Foundation
+import PikoBrain
 import PikoKit
 
 /// Pure decision logic for Live Activity content — no ActivityKit dependency, so it can be
@@ -37,5 +38,65 @@ public enum LiveActivityContent {
     public static func effectivePhase(sessionPhase: SessionPhase, isTidying: Bool) -> SessionPhase {
         if sessionPhase == .idle { return .idle }
         return isTidying ? .tidying : sessionPhase
+    }
+
+    // MARK: - Assistant turn
+
+    /// Shown the moment a request goes to the model.
+    public static let thinkingStatus = AssistantIslandStatus(kind: .thinking, label: "Thinking…")
+
+    /// Shown when the turn threw before Piko could say anything.
+    public static let failureStatus = AssistantIslandStatus(kind: .failed, label: "That didn't work")
+
+    /// The island status for a decision that needs no tool run. `nil` for `.act`, whose status
+    /// comes from the conversation and the tool outcomes instead.
+    public static func islandStatus(for decision: Decision) -> AssistantIslandStatus? {
+        switch decision {
+        case .answer(let text): AssistantIslandStatus(kind: .done, label: text)
+        case .ask(let text): AssistantIslandStatus(kind: .needsConfirm, label: text)
+        case .unknown(let text): AssistantIslandStatus(kind: .failed, label: text)
+        case .act: nil
+        }
+    }
+
+    /// The island status after `Conversation.begin` (and, for `.run`, the harness outcomes).
+    /// A confirm or a question means Piko is waiting on the user; any failed step wins over done.
+    public static func islandStatus(for reply: Conversation.Reply, outcomes: [ToolOutcome] = []) -> AssistantIslandStatus {
+        switch reply {
+        case .confirm(let prompt):
+            return AssistantIslandStatus(kind: .needsConfirm, label: confirmLabel(from: prompt))
+        case .ask(let question):
+            return AssistantIslandStatus(kind: .needsConfirm, label: question)
+        case .cancelled(let text):
+            return AssistantIslandStatus(kind: .done, label: text)
+        case .run(let text):
+            for outcome in outcomes {
+                if case .failed(let message) = outcome.status {
+                    return AssistantIslandStatus(kind: .failed, label: message)
+                }
+            }
+            for outcome in outcomes {
+                if case .done(let message) = outcome.status {
+                    return AssistantIslandStatus(kind: .done, label: message)
+                }
+            }
+            for outcome in outcomes {
+                if case .skipped(let message) = outcome.status {
+                    return AssistantIslandStatus(kind: .failed, label: message)
+                }
+            }
+            return AssistantIslandStatus(kind: .done, label: text)
+        }
+    }
+
+    /// Turns the spoken read-back "I'll set a 10 minute timer. Shall I go ahead?" into the
+    /// island's "Set a 10 minute timer?". Anything else is shown as-is.
+    public static func confirmLabel(from prompt: String) -> String {
+        let lead = "I'll "
+        let tail = ". Shall I go ahead?"
+        guard prompt.hasPrefix(lead), prompt.hasSuffix(tail) else { return prompt }
+        let core = prompt.dropFirst(lead.count).dropLast(tail.count)
+        guard let first = core.first else { return prompt }
+        return first.uppercased() + core.dropFirst() + "?"
     }
 }

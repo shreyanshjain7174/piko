@@ -14,6 +14,8 @@ public final class LiveActivityController {
     private var currentPhase: SessionPhase = .idle
     private var isTidyingOverride: Bool = false
     private var beat = 0
+    /// The assistant turn shown alongside Piko's face; nil while only the session shows.
+    private var assistant: AssistantIslandStatus?
     /// Steps Piko through blinks and glances while the session runs. The armed audio session keeps
     /// the app alive in the background, so these local updates keep coming with the app closed.
     private var heartbeat: Task<Void, Never>?
@@ -27,6 +29,7 @@ public final class LiveActivityController {
         defer {
             currentPhase = .armed
             currentWords = 0
+            assistant = nil
         }
 
         if let activity, activity.activityState == .active, !endingActivityIDs.contains(activity.id) { return }
@@ -60,6 +63,8 @@ public final class LiveActivityController {
     /// Every `session.phase` emission reaches here; `.idle` ends the Activity instead of updating it.
     public func update(phase: SessionPhase) async {
         if phase != currentPhase { beat = 0 }   // each phase opens on its resting face
+        // A new capture starts a new turn: drop the last turn's "done" or "needs you".
+        if phase == .capturing { assistant = nil }
         currentPhase = phase
         if LiveActivityContent.shouldEndActivity(for: phase) {
             isTidyingOverride = false
@@ -86,6 +91,16 @@ public final class LiveActivityController {
         await refreshContent()
     }
 
+    /// Shows (or clears, with nil) the assistant turn: thinking, needs you, done or failed.
+    /// No-ops once the Activity has ended so a late result can never resurrect it.
+    public func setAssistant(_ status: AssistantIslandStatus?) async {
+        guard status != assistant else { return }
+        if status?.kind != assistant?.kind { beat = 0 }
+        assistant = status
+        guard activity != nil else { return }
+        await refreshContent()
+    }
+
     #if DEBUG
     public func activeActivityCount() -> Int {
         Activity<PikoAttributes>.activities.filter { $0.activityState == .active }.count
@@ -95,6 +110,7 @@ public final class LiveActivityController {
     public func end() async {
         heartbeat?.cancel()
         heartbeat = nil
+        assistant = nil
         let ending = Activity<PikoAttributes>.activities.filter { !endingActivityIDs.contains($0.id) }
         endingActivityIDs.formUnion(ending.map(\.id))
         activity = nil
@@ -128,7 +144,8 @@ public final class LiveActivityController {
             phase: LiveActivityContent.effectivePhase(sessionPhase: currentPhase, isTidying: isTidyingOverride),
             words: currentWords,
             levels: LiveActivityContent.placeholderLevels(),
-            beat: beat
+            beat: beat,
+            assistant: assistant
         )
         let content = ActivityContent(state: state, staleDate: Date().addingTimeInterval(10 * 60))
         if let activity {

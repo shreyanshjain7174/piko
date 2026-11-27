@@ -16,6 +16,7 @@ struct PikoLiveActivityWidget: Widget {
             LockScreenView(state: context.state, skin: context.attributes.skin)
                 .activityBackgroundTint(context.attributes.skin.theme(for: .dark).ground)
                 .activitySystemActionForegroundColor(.white)
+                .widgetURL(context.state.confirmURL)
         } dynamicIsland: { context in
             let state = context.state
             let skin = context.attributes.skin
@@ -31,25 +32,42 @@ struct PikoLiveActivityWidget: Widget {
                         .padding(.trailing, 4)
                 }
                 DynamicIslandExpandedRegion(.bottom) {
-                    Text(state.phase.pikoLine)
-                        .font(.title3.weight(.semibold))
-                        .fontDesign(.rounded)
-                        .foregroundStyle(.white)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.leading, 8)
-                        .contentTransition(.opacity)
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(state.pikoLine)
+                            .font(.title3.weight(.semibold))
+                            .fontDesign(.rounded)
+                            .foregroundStyle(.white)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            .contentTransition(.opacity)
+                        if let url = state.confirmURL {
+                            ConfirmLink(url: url, skin: skin)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.leading, 8)
                 }
             } compactLeading: {
                 IslandPiko(state: state, skin: skin)
                     .frame(width: 26, height: 27)
-                    .accessibilityLabel("Piko, \(state.phase.spokenStatus)")
+                    .accessibilityLabel("Piko, \(state.spokenStatus)")
             } compactTrailing: {
-                PhaseMark(phase: state.phase, skin: skin)
+                if let assistant = state.assistant {
+                    TurnMark(kind: assistant.kind, skin: skin)
+                } else {
+                    PhaseMark(phase: state.phase, skin: skin)
+                }
             } minimal: {
-                IslandPiko(state: state, skin: skin)
-                    .frame(width: 22, height: 23)
-                    .accessibilityLabel("Piko, \(state.phase.spokenStatus)")
+                if let assistant = state.assistant {
+                    TurnDot(kind: assistant.kind, skin: skin)
+                        .accessibilityLabel("Piko, \(state.spokenStatus)")
+                } else {
+                    IslandPiko(state: state, skin: skin)
+                        .frame(width: 22, height: 23)
+                        .accessibilityLabel("Piko, \(state.spokenStatus)")
+                }
             }
+            .widgetURL(state.confirmURL)
             .keylineTint(skin.theme(for: .dark).accent)
         }
     }
@@ -62,7 +80,7 @@ private struct IslandPiko: View {
 
     var body: some View {
         ZStack {
-            PikoFace(phase: state.phase, skin: skin, beat: state.beat)
+            PikoFace(phase: state.facePhase, skin: skin, beat: state.beat)
                 .id(state.beat)
                 .transition(.opacity)
         }
@@ -75,7 +93,7 @@ private struct TalkablePiko: View {
     let skin: Skin
 
     var body: some View {
-        if state.phase == .armed {
+        if state.phase == .armed, state.assistant == nil {
             Button(intent: StartDictationIntent()) {
                 IslandPiko(state: state, skin: skin)
                     .contentShape(Rectangle())
@@ -113,6 +131,56 @@ private struct PhaseMark: View {
     }
 }
 
+/// The trailing half of the pill during an assistant turn: one calm glyph for the turn's state.
+private struct TurnMark: View {
+    let kind: AssistantIslandStatus.Kind
+    let skin: Skin
+
+    var body: some View {
+        Image(systemName: kind.symbolName)
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(kind.tint(skin: skin))
+            .symbolEffect(.variableColor.iterative, options: .repeating, isActive: kind == .thinking)
+            .contentTransition(.symbolEffect(.replace))
+            .accessibilityHidden(true)
+    }
+}
+
+/// The minimal presentation during an assistant turn: a small dot in the turn's tint.
+private struct TurnDot: View {
+    let kind: AssistantIslandStatus.Kind
+    let skin: Skin
+
+    var body: some View {
+        Circle()
+            .fill(kind.tint(skin: skin))
+            .frame(width: 8, height: 8)
+    }
+}
+
+/// "Open to confirm": opens Piko, where the read-back waits for a yes.
+private struct ConfirmLink: View {
+    let url: URL
+    let skin: Skin
+
+    var body: some View {
+        Link(destination: url) {
+            Label("Open to confirm", systemImage: "hand.tap")
+                .font(.footnote.weight(.semibold))
+                .fontDesign(.rounded)
+                .foregroundStyle(skin.theme(for: .dark).accent)
+        }
+        .accessibilityHint("Opens Piko to confirm.")
+    }
+}
+
+private extension AssistantIslandStatus.Kind {
+    /// Piko's own accent while things go well; a quiet secondary when they didn't.
+    func tint(skin: Skin) -> Color {
+        self == .failed ? .secondary : skin.theme(for: .dark).accent
+    }
+}
+
 private struct LockScreenView: View {
     let state: PikoAttributes.ContentState
     let skin: Skin
@@ -121,11 +189,18 @@ private struct LockScreenView: View {
         HStack(spacing: 14) {
             IslandPiko(state: state, skin: skin)
                 .frame(width: 48, height: 50)
-            Text(state.phase.pikoLine)
-                .font(.headline)
-                .fontDesign(.rounded)
-                .foregroundStyle(.white)
-                .contentTransition(.opacity)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(state.pikoLine)
+                    .font(.headline)
+                    .fontDesign(.rounded)
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .contentTransition(.opacity)
+                if let url = state.confirmURL {
+                    ConfirmLink(url: url, skin: skin)
+                }
+            }
             Spacer(minLength: 8)
             StopButton()
         }
@@ -133,7 +208,7 @@ private struct LockScreenView: View {
         .padding(.vertical, 12)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Piko")
-        .accessibilityValue(state.phase.spokenStatus)
+        .accessibilityValue(state.spokenStatus)
     }
 }
 
@@ -148,6 +223,21 @@ private struct StopButton: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Stop the Piko session")
+    }
+}
+
+private extension PikoAttributes.ContentState {
+    /// The assistant turn's short line when there is one, else what the session phase says.
+    var pikoLine: String { assistant?.label ?? phase.pikoLine }
+
+    var spokenStatus: String { assistant?.kind.spokenStatus ?? phase.spokenStatus }
+
+    /// Thinking wears Piko's thinking face; every other turn state the calm waiting face.
+    var facePhase: SessionPhase { assistant?.kind.facePhase ?? phase }
+
+    /// Set only while Piko waits for a yes, so a tap anywhere opens Piko to confirm.
+    var confirmURL: URL? {
+        assistant?.kind == .needsConfirm ? AssistantIslandStatus.confirmURL : nil
     }
 }
 

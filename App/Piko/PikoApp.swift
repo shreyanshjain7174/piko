@@ -58,6 +58,15 @@ struct PikoApp: App {
                     }
                 }
                 #endif
+                // The Island's "Open to confirm" (piko://confirm): opening Piko is the whole job,
+                // the read-back is waiting in the app.
+                .onOpenURL { url in
+                    #if DEBUG
+                    if url == AssistantIslandStatus.confirmURL {
+                        print("PIKO_ISLAND open_url=\(url.absoluteString)")
+                    }
+                    #endif
+                }
         }
             .onChange(of: scenePhase, initial: true) { _, newPhase in
                 guard newPhase == .active else { return }
@@ -79,6 +88,16 @@ struct PikoApp: App {
                         || defaults.bool(forKey: "PikoBenchmarkPrepare") {
                         guard !benchmarkStarted else { return }
                         benchmarkStarted = true
+                    }
+                    if arguments.contains("-PikoIslandTaskProof") {
+                        guard arguments.contains(Self.uiTestStubFlag) else {
+                            Self.emitLiveActivityProbeLine("PIKO_ISLAND_REFUSED reason=missing_ui_test_stub")
+                            return
+                        }
+                        guard !benchmarkStarted else { return }
+                        benchmarkStarted = true
+                        Task { await PlanProbe.islandTaskProof(app: app) }
+                        return
                     }
                     if arguments.contains("-PikoLiveTaskProofPart2") {
                         guard arguments.contains(Self.uiTestStubFlag) else {

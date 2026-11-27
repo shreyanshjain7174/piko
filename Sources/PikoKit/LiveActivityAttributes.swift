@@ -18,23 +18,35 @@ public struct PikoAttributes: ActivityAttributes {
         /// while the session runs, because a Live Activity ignores SwiftUI animation modifiers and
         /// only animates the change between two updates.
         public var beat: Int
+        /// The assistant turn in progress (thinking, needs you, done, failed), or nil while Piko
+        /// only shows the audio session.
+        public var assistant: AssistantIslandStatus?
 
-        public init(phase: SessionPhase, words: Int, levels: [Int], beat: Int = 0) {
+        public init(
+            phase: SessionPhase,
+            words: Int,
+            levels: [Int],
+            beat: Int = 0,
+            assistant: AssistantIslandStatus? = nil
+        ) {
             self.phase = phase
             self.words = words
             self.levels = levels
             self.beat = beat
+            self.assistant = assistant
         }
 
-        private enum CodingKeys: String, CodingKey { case phase, words, levels, beat }
+        private enum CodingKeys: String, CodingKey { case phase, words, levels, beat, assistant }
 
-        /// An activity adopted after an update to the app carries no `beat` yet.
+        /// An activity adopted after an update to the app carries no `beat` or `assistant` yet.
         public init(from decoder: any Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
             phase = try container.decode(SessionPhase.self, forKey: .phase)
             words = try container.decode(Int.self, forKey: .words)
             levels = try container.decode([Int].self, forKey: .levels)
             beat = try container.decodeIfPresent(Int.self, forKey: .beat) ?? 0
+            // Older payloads carry no assistant status; a kind this build does not know reads as none.
+            assistant = (try? container.decodeIfPresent(AssistantIslandStatus.self, forKey: .assistant)) ?? nil
         }
     }
 

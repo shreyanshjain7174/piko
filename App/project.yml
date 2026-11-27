@@ -70,6 +70,10 @@ targets:
         NSAlarmKitUsageDescription: "Piko starts timers you ask for on this iPhone, only after you confirm."
         NSAppleMusicUsageDescription: "Piko plays songs or playlists from your on-device library, only after you confirm."
         LSApplicationQueriesSchemes: [shortcuts, maps, mailto]
+        # piko://confirm from the Dynamic Island only brings Piko to the front.
+        CFBundleURLTypes:
+          - CFBundleURLName: dev.shreyansh.Piko
+            CFBundleURLSchemes: [piko]
         NSSupportsLiveActivities: true
     entitlements:
       path: Piko/Piko.entitlements

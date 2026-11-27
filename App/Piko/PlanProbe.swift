@@ -362,6 +362,112 @@ enum PlanProbe {
         emit("PIKO_LIVE_TASK2_DONE")
     }
 
+    /// Developer-only: the assistant turn in the Dynamic Island, driven by Apple's on-device model.
+    /// Starts a Live Activity in the foreground, waits 8 s so the tester can background Piko, then
+    /// runs four requests through the same decide → Conversation → ToolHarness path as
+    /// `liveTaskProof`. Each shows thinking, then done / needs you / failed with the read-back, held
+    /// 6 s. External actions stop at needs-you: nothing is approved, so nothing leaves Piko.
+    static func islandTaskProof(app: AppComposition) async {
+        func emit(_ line: String) {
+            FileHandle.standardOutput.write(Data((line + "\n").utf8))
+        }
+        func appState() -> String {
+            switch UIApplication.shared.applicationState {
+            case .active: "active"
+            case .inactive: "inactive"
+            case .background: "background"
+            @unknown default: "unknown"
+            }
+        }
+
+        // Keeps the run alive for a short while after the tester backgrounds Piko.
+        let assertion = BackgroundAssertion()
+        assertion.begin(name: "PikoIslandTaskProof") {
+            emit("PIKO_ISLAND_BACKGROUND_EXPIRED")
+        }
+        defer { assertion.end() }
+
+        let controller = app.liveActivityController
+        emit("PIKO_ISLAND_START availability=\(String(describing: SystemLanguageModel.default.availability)) variant=\(SystemLanguageModel.default.variant.displayName)")
+        await controller.start(skin: .cute)
+        let activeAfterStart = controller.activeActivityCount()
+        guard activeAfterStart > 0 else {
+            emit("PIKO_ISLAND_FAILED reason=no_active_activity active_count=\(activeAfterStart)")
+            await controller.end()
+            return
+        }
+        emit("PIKO_ISLAND_READY active_count=\(activeAfterStart) wait_seconds=8 hint=background_the_app_now")
+        try? await Task.sleep(for: .seconds(8))
+
+        let decider = ModelDecider()
+        let descriptors = app.harness.actionDescriptors
+        let requests: [(name: String, text: String)] = [
+            ("answer", "What is the capital of Australia?"),
+            ("note_save", "Save a note that the blue umbrella is in the car"),
+            ("timer", "Set a 10 minute timer for pasta"),
+            ("directions", "Directions to Bengaluru Airport"),
+        ]
+        for request in requests {
+            await controller.setAssistant(LiveActivityContent.thinkingStatus)
+            emit("PIKO_ISLAND name=\(request.name) state=thinking label=\"\(LiveActivityContent.thinkingStatus.label)\" app_state=\(appState()) active_count=\(controller.activeActivityCount())")
+
+            let t0 = ContinuousClock().now
+            var status = LiveActivityContent.failureStatus
+            var detail = "error=none"
+            do {
+                let result = try await decider.decide(request.text, context: DecisionContext(),
+                                                      tools: descriptors, now: .now)
+                detail = "source=\(result.source) decision=\(describe(result.decision))"
+                if let direct = LiveActivityContent.islandStatus(for: result.decision) {
+                    status = direct
+                } else if case .act(let plan) = result.decision {
+                    var conversation = Conversation()
+                    let reply = await conversation.begin(plan, context: nil, now: .now,
+                                                         descriptors: app.harness.descriptors)
+                    var outcomes: [ToolOutcome] = []
+                    if case .run = reply {
+                        // Local steps only: `.run` means nothing here needs a yes.
+                        outcomes = await app.harness.run(plan, approve: { _ in false })
+                    }
+                    detail += " outcomes=" + outcomes.map { "\($0.call.tool)=\($0.status)" }.joined(separator: ",")
+                    status = LiveActivityContent.islandStatus(for: reply, outcomes: outcomes)
+                }
+            } catch {
+                detail = "error=\(error)"
+            }
+            await controller.setAssistant(status)
+            emit("PIKO_ISLAND name=\(request.name) ms=\(elapsedMs(since: t0)) state=\(status.kind.rawValue) label=\"\(status.label)\" \(detail) app_state=\(appState()) active_count=\(controller.activeActivityCount())")
+            try? await Task.sleep(for: .seconds(6))
+        }
+
+        await controller.end()
+        let activeAfterEnd = controller.activeActivityCount()
+        emit(activeAfterEnd == 0
+             ? "PIKO_ISLAND_DONE active_count=0"
+             : "PIKO_ISLAND_FAILED reason=cleanup_incomplete active_count=\(activeAfterEnd)")
+    }
+
+    /// A UIKit background task assertion, ended exactly once.
+    @MainActor
+    private final class BackgroundAssertion {
+        private var identifier: UIBackgroundTaskIdentifier = .invalid
+
+        func begin(name: String, onExpiry: @escaping @MainActor () -> Void) {
+            identifier = UIApplication.shared.beginBackgroundTask(withName: name) { [weak self] in
+                MainActor.assumeIsolated {
+                    onExpiry()
+                    self?.end()
+                }
+            }
+        }
+
+        func end() {
+            guard identifier != .invalid else { return }
+            UIApplication.shared.endBackgroundTask(identifier)
+            identifier = .invalid
+        }
+    }
+
     private static func elapsedMs(since start: ContinuousClock.Instant) -> Int {
         let elapsed = ContinuousClock().now - start
         return Int(elapsed.components.seconds * 1000 + elapsed.components.attoseconds / 1_000_000_000_000_000)
