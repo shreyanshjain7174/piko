@@ -45,13 +45,32 @@ public enum Signal: String, Sendable, CaseIterable {
 
 /// A durable request created by a system surface before the container app starts capture.
 /// The UUID prevents an older consumer from clearing a newer cross-process request.
+///
+/// With `ask` set, the request is a Siri / Shortcuts "Ask Piko" turn that ended waiting on the user
+/// (a confirm or a question). Home re-runs that text to its card instead of starting a capture.
+/// The text lives only in this App Group file on the device, never in the Live Activity state.
 public struct CaptureLaunchRequest: Codable, Sendable, Equatable {
     public var id: UUID
     public var createdAt: Date
+    /// The user's request to re-run on Home; nil for a plain Talk to Piko launch.
+    public var ask: String?
+    /// How long this request stays valid. Nil uses the store's default (30 s, the Talk rule).
+    public var lifetime: TimeInterval?
 
-    public init(id: UUID = UUID(), createdAt: Date = .now) {
+    /// An "Open to confirm" may be tapped well after Siri answered, so a queued ask outlives the
+    /// 30 s Talk window. Ten minutes keeps it useful without leaving a stale request around for long.
+    public static let askLifetime: TimeInterval = 10 * 60
+
+    public init(id: UUID = UUID(), createdAt: Date = .now, ask: String? = nil, lifetime: TimeInterval? = nil) {
         self.id = id
         self.createdAt = createdAt
+        self.ask = ask
+        self.lifetime = lifetime
+    }
+
+    /// A Siri ask waiting for Home, valid for `askLifetime`.
+    public static func ask(_ text: String, now: Date = .now) -> CaptureLaunchRequest {
+        CaptureLaunchRequest(createdAt: now, ask: text, lifetime: askLifetime)
     }
 }
 

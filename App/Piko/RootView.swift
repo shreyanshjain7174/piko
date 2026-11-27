@@ -67,6 +67,11 @@ private struct PikoRootContent: View {
                 await model?.talk()
             }
             app.onConfirmRequested = { homeTab.wrappedValue = .home }
+            app.onAskRequested = { [weak model] text in
+                homeTab.wrappedValue = .home
+                _ = await model?.submitTypedRequest(text)
+            }
+            Task { await app.handlePendingAsk() }
         }
     }
 }

@@ -161,4 +161,28 @@ struct LiveActivityContentTests {
         #expect(LiveActivityContent.clearDelay(for: .thinking) == nil)
         #expect(LiveActivityContent.clearDelay(for: .needsConfirm) == nil)
     }
+
+    @Test func aSiriTurnIsQueuedForHomeOnlyWhenItWaitsOnTheUser() {
+        let timer = ToolCall(tool: ToolName.timer, text: "10 minutes")
+        let message = ToolCall(tool: ToolName.message, text: "On my way")
+        let note = ToolCall(tool: ToolName.note, text: "umbrella")
+        let waits: [AssistantIslandStatus] = [
+            LiveActivityContent.islandStatus(for: .confirm("I'll set a timer. Shall I go ahead?"), plan: [timer]),
+            LiveActivityContent.islandStatus(for: .confirm("I'll send it. Shall I go ahead?"), plan: [message]),
+            LiveActivityContent.islandStatus(for: .ask("What time?"), plan: [timer]),
+            LiveActivityContent.islandStatus(for: .ask("Which Riya?")) ?? LiveActivityContent.failureStatus,
+            LiveActivityContent.confirmStatus,   // personal remember / forget
+        ]
+        let finished: [AssistantIslandStatus] = [
+            LiveActivityContent.islandStatus(for: .answer("Canberra.")) ?? LiveActivityContent.confirmStatus,
+            LiveActivityContent.islandStatus(for: .unknown("Can't.")) ?? LiveActivityContent.confirmStatus,
+            LiveActivityContent.islandStatus(for: .run("Saved."), plan: [note],
+                                             outcomes: [.init(call: note, status: .done("Note saved"))]),
+            LiveActivityContent.islandStatus(for: .cancelled("Okay, I won't do that.")),
+            LiveActivityContent.failureStatus,
+            LiveActivityContent.thinkingStatus,
+        ]
+        for status in waits { #expect(LiveActivityContent.queuesForHome(status), "\(status)") }
+        for status in finished { #expect(!LiveActivityContent.queuesForHome(status), "\(status)") }
+    }
 }

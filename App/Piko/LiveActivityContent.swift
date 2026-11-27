@@ -75,6 +75,12 @@ public enum LiveActivityContent {
         }
     }
 
+    /// A Siri / Shortcuts turn that ends waiting on the user is queued for Home, so "Open to confirm"
+    /// lands on its card. Answers, saves and failures are finished and queue nothing.
+    public static func queuesForHome(_ status: AssistantIslandStatus) -> Bool {
+        status.kind == .needsConfirm
+    }
+
     /// The island status for a decision that needs no tool run. `nil` for `.act`, whose status
     /// comes from the conversation and the tool outcomes instead.
     public static func islandStatus(for decision: Decision) -> AssistantIslandStatus? {

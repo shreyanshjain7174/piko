@@ -76,13 +76,16 @@ enum PikoIntentRunner {
 
     /// `island` receives the turn's Live Activity status (thinking, then one outcome). The caller
     /// decides where it goes; labels are generic so nothing the user said reaches the Island.
+    /// `queueForHome` receives the request when the turn ends waiting on the user, so Home can
+    /// re-run it to its card. Nothing is approved here.
     static func ask(
         _ request: String,
         memory: any Memory,
         decider: any AssistantDeciding,
         harness: ToolHarness,
         now: Date = .now,
-        island: @MainActor (AssistantIslandStatus) -> Void = { _ in }
+        island: @MainActor (AssistantIslandStatus) -> Void = { _ in },
+        queueForHome: @MainActor (String) -> Void = { _ in }
     ) async throws -> String {
         let cleaned = request.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleaned.isEmpty else { throw PikoIntentError.emptyInput }
@@ -90,6 +93,7 @@ enum PikoIntentRunner {
         do {
             let (reply, status) = try await respond(to: cleaned, memory: memory, decider: decider,
                                                     harness: harness, now: now)
+            if LiveActivityContent.queuesForHome(status) { queueForHome(cleaned) }
             island(status)
             return reply
         } catch {
@@ -249,7 +253,8 @@ struct AskPikoIntent: AppIntent {
             memory: app.memory,
             decider: app.decider,
             harness: app.harness,
-            island: { island.showAssistantTurn($0) }
+            island: { island.showAssistantTurn($0) },
+            queueForHome: { app.queueAskForHome($0) }
         )
         return .result(value: result, dialog: IntentDialog(stringLiteral: result))
     }

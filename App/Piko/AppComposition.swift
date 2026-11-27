@@ -66,6 +66,8 @@ final class AppComposition {
     /// Set by the root view so the Island's "Open to confirm" (piko://confirm) lands on Home,
     /// where the pending read-back waits.
     var onConfirmRequested: (@MainActor () -> Void)?
+    /// Set by Home so a queued Siri "Ask Piko" re-runs there to its confirm card or question.
+    var onAskRequested: (@MainActor (String) async -> Void)?
     private(set) var lastCaptureLaunchError: String?
 
     #if DEBUG
@@ -271,6 +273,24 @@ final class AppComposition {
         try store.write(CaptureLaunchRequest())
     }
 
+    /// A Siri "Ask Piko" turn that needs the user: keep the request in the App Group so opening Piko
+    /// (from "Open to confirm" or otherwise) re-runs it on Home. Valid for `CaptureLaunchRequest.askLifetime`.
+    func queueAskForHome(_ text: String) {
+        guard let store = captureLaunchRequestStore else {
+            print("AppComposition: cannot queue the ask for Home (shared container unavailable)")
+            return
+        }
+        do { try store.write(.ask(text)) } catch {
+            print("AppComposition: cannot queue the ask for Home (\(type(of: error)))")
+        }
+    }
+
+    /// Home calls this once it can take a queued ask that arrived before it appeared (cold launch).
+    func handlePendingAsk() async {
+        guard captureLaunchRequestStore?.pending()?.ask != nil else { return }
+        await handlePendingCaptureRequest()
+    }
+
     /// Talk to Piko from `StartDictationIntent` while Piko is off screen. AudioRecordingIntent plus
     /// LiveActivityIntent are the system's sanctioned background start (CONSTRAINTS C2, C5): the Live
     /// Activity comes first because the system stops a recording without one, then the microphone,
@@ -471,6 +491,14 @@ final class AppComposition {
               !isHandlingCaptureLaunch,
               let store = captureLaunchRequestStore,
               let request = store.pending() else {
+            return
+        }
+
+        // A queued Siri ask re-runs on Home as a typed request: no microphone, nothing approved.
+        if let ask = request.ask {
+            guard let onAskRequested else { return }   // Home not up yet; it calls handlePendingAsk().
+            store.clear(id: request.id)
+            await onAskRequested(ask)
             return
         }
 
