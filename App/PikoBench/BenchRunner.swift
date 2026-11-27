@@ -66,6 +66,8 @@ private actor DraftCapture {
 enum BenchRunner {
     /// Spacing between model calls; AFM rate-limits bursts.
     static let callSpacing: Duration = .milliseconds(500)
+    /// Discarded warm-up request; deliberately not one of the scored benchmark prompts.
+    static let warmUpPrompt = DecisionBenchmark.Prompt(text: "What is the capital of France?", expected: .answer)
 
     static func run(status: BenchStatus) async {
         let arguments = BenchArguments(ProcessInfo.processInfo.arguments)
@@ -90,17 +92,29 @@ enum BenchRunner {
         let clock = ContinuousClock()
         let loadStart = clock.now
         let preparation = await prepare(provider, emit: emit)
-        let loadMs = milliseconds(clock.now - loadStart)
-        let afterLoad = MemoryFootprint.sample()
+        let prepareMs = milliseconds(clock.now - loadStart)
 
         switch preparation {
         case .unavailable(let label, let reason):
             emit("PIKO_BENCH_UNAVAILABLE label=\(String(reflecting: label)) reason=\(String(reflecting: reason))")
-            emit("PIKO_BENCH_DONE label=\(String(reflecting: label)) status=unavailable load_ms=\(loadMs)")
+            emit("PIKO_BENCH_DONE label=\(String(reflecting: label)) status=unavailable load_ms=\(prepareMs)")
             exit(0)
         case .ready(let label, let generate):
-            emit("PIKO_BENCH_LOAD label=\(String(reflecting: label)) load_ms=\(loadMs) "
+            // Cold start belongs to load, not prompt 1: AFM loads lazily and MLX `preload()` skips the
+            // Metal shader JIT. One discarded generation through the same closure pays both here.
+            let warmUp: DecisionBenchmark.Record
+            do {
+                warmUp = try await DecisionBenchmark.evaluate(warmUpPrompt, generate: generate)
+            } catch {
+                emit("PIKO_BENCH_ERROR label=\(String(reflecting: label)) error=\(String(reflecting: "\(error)"))")
+                exit(0)
+            }
+            let loadMs = milliseconds(clock.now - loadStart)
+            let afterLoad = MemoryFootprint.sample()
+            emit("PIKO_BENCH_LOAD label=\(String(reflecting: label)) load_ms=\(loadMs) prepare_ms=\(prepareMs) "
+                 + "warmup_ms=\(warmUp.latencyMs) warmup_pass=\(warmUp.pass) "
                  + "footprint_mb=\(afterLoad.currentMB) peak_mb=\(afterLoad.peakMB)")
+            try? await Task.sleep(for: callSpacing)
             var records: [DecisionBenchmark.Record] = []
             for (offset, prompt) in prompts.enumerated() {
                 if offset > 0 { try? await Task.sleep(for: callSpacing) }

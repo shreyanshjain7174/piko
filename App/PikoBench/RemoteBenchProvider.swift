@@ -3,7 +3,8 @@ import PikoBrain
 import PikoKit
 
 /// OpenAI-compatible remote provider (Sarvam by default), mirroring the `openai` path of
-/// Tests/PikoBrainTests/RemoteDecisionBenchmarkTests.swift. Reads `message.content` only.
+/// Tests/PikoBrainTests/RemoteDecisionBenchmarkTests.swift; the JSON rules and the
+/// `message.content`-only decoding are shared via `DecisionBenchmark`.
 ///
 /// Environment (devicectl `--environment-variables`):
 /// - `PIKO_REMOTE_URL` (default Sarvam chat completions), `PIKO_REMOTE_MODEL` (default `sarvam-105b`).
@@ -15,31 +16,6 @@ enum RemoteBenchProvider {
     private struct RemoteFailure: Error, CustomStringConvertible {
         let description: String
     }
-
-    /// OpenAI-shaped; `reasoning_content` is deliberately not decoded or used.
-    private struct ChatCompletionResponse: Decodable {
-        struct Choice: Decodable {
-            struct Message: Decodable { let content: String? }
-            let message: Message
-            let finishReason: String?
-
-            enum CodingKeys: String, CodingKey {
-                case message
-                case finishReason = "finish_reason"
-            }
-        }
-        let choices: [Choice]
-    }
-
-    private static let jsonRules = """
-        \nJSON rules (strict):
-        - Output one JSON object: {"kind":"answer|ask|act|unknown","reply":"...","steps":[{"tool":"...","text":"...","when":""}]}.
-        - If the user asks to perform an action (remind, calendar, note, text, email, maps, timer, music, contact, shortcut), return {"kind":"act","reply":"","steps":[{"tool":"...","text":"...","when":""}]}.
-        - When kind is "act", "reply" MUST be "" and "steps" MUST have at least 1 step.
-        - Only set "when" for reminder.create, calendar.create, or checkin.schedule; for all other tools "when" MUST be "".
-        - For general knowledge questions, return {"kind":"answer","reply":"...","steps":[]} with a plain factual sentence.
-        - Reply with only the JSON object: no code fences, no prose.
-        """
 
     static func prepare(environment env: [String: String], emit: (String) -> Void) -> BenchPreparation {
         let model = nonEmpty(env["PIKO_REMOTE_MODEL"]) ?? "sarvam-105b"
@@ -69,7 +45,7 @@ enum RemoteBenchProvider {
                 "temperature": 0,
                 "max_tokens": maxTokens,
                 "messages": [
-                    ["role": "system", "content": instructions + jsonRules],
+                    ["role": "system", "content": instructions + DecisionBenchmark.chatCompletionJSONRules],
                     ["role": "user", "content": userPrompt],
                 ],
             ]
@@ -81,12 +57,7 @@ enum RemoteBenchProvider {
                 let snippet = String(decoding: data.prefix(200), as: UTF8.self)
                 throw RemoteFailure(description: "HTTP \(status): \(snippet)")
             }
-            let choice = try JSONDecoder().decode(ChatCompletionResponse.self, from: data).choices.first
-            let content = choice?.message.content ?? ""
-            guard !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                throw RemoteFailure(description: "empty content, finish_reason=" + (choice?.finishReason ?? "nil"))
-            }
-            return try DecisionBenchmark.draft(fromModelText: content)
+            return try DecisionBenchmark.draft(fromChatCompletion: data)
         }
     }
 

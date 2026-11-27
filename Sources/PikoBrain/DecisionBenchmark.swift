@@ -179,8 +179,64 @@ public enum DecisionBenchmark {
         .init(label: label, records: records)
     }
 
-    public enum DraftParseError: Error, Equatable, Sendable {
+    public enum DraftParseError: Error, Equatable, Sendable, CustomStringConvertible {
         case notJSONObject
+        /// A chat completion had no usable `message.content` (reasoning models can exhaust the
+        /// token budget on reasoning first); `finishReason` is `"nil"` when the provider sent none.
+        case emptyContent(finishReason: String)
+
+        public var description: String {
+            switch self {
+            case .notJSONObject: "not a JSON object"
+            case .emptyContent(let finishReason): "empty content, finish_reason=\(finishReason)"
+            }
+        }
+    }
+
+    /// Strict JSON-output rules appended to the decision instructions for text-only providers
+    /// that have no `@Generable` schema of their own.
+    public static let jsonRules = """
+        \nJSON rules (strict):
+        - Output one JSON object: {"kind":"answer|ask|act|unknown","reply":"...","steps":[{"tool":"...","text":"...","when":""}]}.
+        - If the user asks to perform an action (remind, calendar, note, text, email, maps, timer, music, contact, shortcut), return {"kind":"act","reply":"","steps":[{"tool":"...","text":"...","when":""}]}.
+        - When kind is "act", "reply" MUST be "" and "steps" MUST have at least 1 step.
+        - Only set "when" for reminder.create, calendar.create, or checkin.schedule; for all other tools "when" MUST be "".
+        - For general knowledge questions, return {"kind":"answer","reply":"...","steps":[]} with a plain factual sentence.
+        """
+
+    /// `jsonRules` for OpenAI-compatible chat completions, which have no response-format schema here.
+    public static let chatCompletionJSONRules = jsonRules
+        + "\n- Reply with only the JSON object: no code fences, no prose."
+
+    /// OpenAI-shaped chat completion; `reasoning_content` is deliberately not decoded or used.
+    private struct ChatCompletionJSON: Decodable {
+        struct Choice: Decodable {
+            struct Message: Decodable { let content: String? }
+            let message: Message
+            let finishReason: String?
+
+            enum CodingKeys: String, CodingKey {
+                case message
+                case finishReason = "finish_reason"
+            }
+        }
+        let choices: [Choice]
+    }
+
+    /// `choices[0].message.content` of an OpenAI-compatible chat completion response body.
+    /// Throws `DraftParseError.emptyContent` when it is missing or blank.
+    public static func chatCompletionContent(from data: Data) throws -> String {
+        let choice = try JSONDecoder().decode(ChatCompletionJSON.self, from: data).choices.first
+        let content = choice?.message.content ?? ""
+        guard !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw DraftParseError.emptyContent(finishReason: choice?.finishReason ?? "nil")
+        }
+        return content
+    }
+
+    /// Decodes an OpenAI-compatible chat completion response body into an untrusted draft.
+    public static func draft(fromChatCompletion data: Data) throws -> ModelDecider.Draft {
+        try draft(fromModelText: chatCompletionContent(from: data))
     }
 
     /// Decodes a provider's text JSON draft after trimming whitespace and Markdown code fences.

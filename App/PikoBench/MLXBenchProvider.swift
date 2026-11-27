@@ -32,7 +32,8 @@ enum MLXBenchProvider {
         let model = #huggingFaceLanguageModel(configuration: configuration, capabilities: [.guidedGeneration])
         emit("PIKO_BENCH_MLX_LOADING label=\(String(reflecting: label)) id=\(String(reflecting: model.modelID))")
         do {
-            // Download (first run) plus weight load; timed by the caller as load_ms.
+            // Download (first run) plus weight load. The caller's warm-up generation then pays the
+            // Metal shader JIT, and both count as load_ms.
             try await model.preload()
         } catch {
             return .unavailable(label: label, reason: "preload failed: \(error)")

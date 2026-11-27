@@ -118,6 +118,36 @@ struct DecisionBenchmarkTests {
         }
     }
 
+    @Test func chatCompletionDecodingReadsFirstChoiceContentOnly() throws {
+        let body = Data("""
+            {"choices":[{"message":{"content":"{\\"kind\\":\\"answer\\",\\"reply\\":\\"Canberra\\"}",
+            "reasoning_content":"{\\"kind\\":\\"act\\"}"},"finish_reason":"stop"}]}
+            """.utf8)
+        #expect(try DecisionBenchmark.draft(fromChatCompletion: body)
+                == .init(kind: "answer", reply: "Canberra", steps: []))
+    }
+
+    @Test func chatCompletionDecodingRejectsEmptyContent() throws {
+        let blank = Data(#"{"choices":[{"message":{"content":"  \n"},"finish_reason":"length"}]}"#.utf8)
+        #expect(throws: DecisionBenchmark.DraftParseError.emptyContent(finishReason: "length")) {
+            try DecisionBenchmark.draft(fromChatCompletion: blank)
+        }
+        let missing = Data(#"{"choices":[{"message":{"reasoning_content":"thinking"}}]}"#.utf8)
+        #expect(throws: DecisionBenchmark.DraftParseError.emptyContent(finishReason: "nil")) {
+            try DecisionBenchmark.draft(fromChatCompletion: missing)
+        }
+        #expect(throws: DecisionBenchmark.DraftParseError.emptyContent(finishReason: "nil")) {
+            try DecisionBenchmark.draft(fromChatCompletion: Data(#"{"choices":[]}"#.utf8))
+        }
+        #expect(DecisionBenchmark.DraftParseError.emptyContent(finishReason: "length").description
+                == "empty content, finish_reason=length")
+    }
+
+    @Test func chatCompletionRulesExtendSharedJSONRules() {
+        #expect(DecisionBenchmark.chatCompletionJSONRules.hasPrefix(DecisionBenchmark.jsonRules))
+        #expect(DecisionBenchmark.chatCompletionJSONRules.hasSuffix("no code fences, no prose."))
+    }
+
     @Test func summaryReportsPassCountPercentilesAndOneLinePerPrompt() {
         let records = (1...13).map {
             DecisionBenchmark.Record(prompt: "p\($0)", pass: $0 <= 10, reason: "r", latencyMs: $0 * 100)
