@@ -12,11 +12,20 @@ iOS does not let one third-party app invoke another app's App Intents directly
 
 | Action | Siri phrases | Opens Piko? | What it does |
 |---|---|---|---|
-| **Talk to Piko** | "Talk to Piko", "Tell Piko" | Yes | Opens Piko and starts listening. Assignable to Action Button or Control Center. |
+| **Talk to Piko** | "Talk to Piko", "Tell Piko" | No | Starts listening in the Dynamic Island. Music keeps playing. Assignable to Action Button or Control Center. |
 | **Arm Piko keyboard** | "Arm Piko", "Start Piko" | Yes | Arms the foreground audio session so the Piko keyboard mic works in other apps. |
 | **Ask Piko** | "Ask Piko", "Ask Piko something" | No | Runs Piko's on-device decision layer. Answers and local notes run immediately; external actions always tell you to open Piko to confirm. |
 | **Save Note in Piko** | "Save a note in Piko", "Note in Piko" | No | Saves a note directly into Piko's local store. |
 | **Search Piko Memory** | "Search Piko memory", "Look up in Piko" | No | Looks up confirmed personal facts and past captures on-device and returns plain text that Shortcuts can pass to other apps. |
+
+### Talk to Piko triggers
+
+- Control Center, the Lock Screen control, the Action Button, the Dynamic Island and Siri all run the same intent.
+- Piko does not open. It starts listening in the Dynamic Island and stops after you pause.
+- Other audio keeps playing. With AirPods, the music sounds like a phone call while Piko listens.
+- If iOS will not let Piko listen off screen, Piko opens and starts listening there.
+- The same happens when the microphone or speech is not set up yet.
+- Tap Stop in the Dynamic Island to end early.
 
 ## Ready-made Shortcut bridge recipes (`shortcut.run`)
 

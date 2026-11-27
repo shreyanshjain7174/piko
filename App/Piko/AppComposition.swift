@@ -56,6 +56,8 @@ final class AppComposition {
     private let transcriber: any AudioTranscriber
     let brain: any Brain
     private var armRequestID = UUID()
+    /// Ends a turn started off screen by `StartDictationIntent`; Home's pause watch is not running.
+    private var backgroundTurnTask: Task<Void, Never>?
 
     var onCaptureLaunchError: (@MainActor (String) -> Void)?
     /// Set by Home so Talk to Piko from Control Center / Action Button runs the same voice turn.
@@ -252,10 +254,98 @@ final class AppComposition {
         await liveActivityController.start(skin: channel.readState()?.skin ?? .cute)
     }
 
+    var isOnScreen: Bool { UIApplication.shared.applicationState == .active }
+
+    /// Talk to Piko while Piko is on screen: the same path Home and a foregrounded launch use.
+    func talkOnScreen() async throws {
+        try queueTalkOnScreen()
+        await handlePendingCaptureRequest()
+    }
+
+    /// Leaves a request that `handlePendingCaptureRequest()` consumes once Piko is active.
+    func queueTalkOnScreen() throws {
+        guard let store = captureLaunchRequestStore else { throw PikoError.sharedContainerUnavailable }
+        try store.write(CaptureLaunchRequest())
+    }
+
+    /// Talk to Piko from `StartDictationIntent` while Piko is off screen. AudioRecordingIntent plus
+    /// LiveActivityIntent are the system's sanctioned background start (CONSTRAINTS C2, C5): the Live
+    /// Activity comes first because the system stops a recording without one, then the microphone,
+    /// then capture. Any refusal undoes what started so the intent can continue in the foreground.
+    func talkInBackground() async -> TalkLaunch.Attempt {
+        if session.currentPhase == .capturing || captureCoordinator.isTidying { return .busy }
+        #if DEBUG
+        if UserDefaults.standard.string(forKey: "PikoBenchmarkFixtureManifest") != nil
+            || UserDefaults.standard.string(forKey: "PikoBenchmarkFixture") != nil {
+            return .refused
+        }
+        #endif
+        // A permission prompt needs the screen.
+        guard AVAudioApplication.shared.recordPermission == .granted else { return .refused }
+        let requestID = UUID()
+        armRequestID = requestID
+        let wasIdle = session.currentPhase == .idle
+        var showedActivity = false
+        do {
+            try await transcriber.prepare(locale: Locale(identifier: "en-IN"), allowDownload: false)
+            guard armRequestID == requestID else { return .stopped }
+            showedActivity = await liveActivityController.start(skin: channel.readState()?.skin ?? .cute)
+            guard showedActivity else { throw PikoError.audioUnavailable }
+            guard armRequestID == requestID else { throw CancellationError() }
+            if session.currentPhase == .idle { try await session.arm(fromSystemIntent: true) }
+            guard armRequestID == requestID else { throw CancellationError() }
+            guard session.currentPhase == .armed else { throw PikoError.notArmed }
+            let baseline = channel.readDraft()
+            try await captureCoordinator.startCapture()
+            guard session.currentPhase == .capturing else { throw PikoError.audioUnavailable }
+            watchBackgroundTurn(after: baseline, releaseMicrophone: wasIdle)
+            return .listening
+        } catch {
+            let stopped = error is CancellationError || armRequestID != requestID
+            print("AppComposition: background Talk to Piko \(stopped ? "stopped" : "refused") (\(type(of: error)))")
+            if session.currentPhase == .capturing { await captureCoordinator.cancelCapture() }
+            if wasIdle, session.currentPhase != .idle { await session.disarm() }
+            if showedActivity { await liveActivityController.end() }
+            return stopped ? .stopped : .refused
+        }
+    }
+
+    /// Nobody is watching the screen, so end the turn on a pause the way Home does. If this turn
+    /// armed the session, release the microphone so the Live Activity ends and other audio returns
+    /// to normal; a session the keyboard armed stays as it was.
+    private func watchBackgroundTurn(after baseline: CaptureDraft?, releaseMicrophone: Bool) {
+        backgroundTurnTask?.cancel()
+        backgroundTurnTask = Task { [weak self] in
+            let started = Date()
+            var heardText = ""
+            var lastChange = started
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(200))
+                guard let self, !Task.isCancelled, self.session.currentPhase == .capturing else { return }
+                if let draft = self.channel.readDraft(), draft != baseline, draft.text != heardText {
+                    heardText = draft.text
+                    lastChange = Date()
+                }
+                let now = Date()
+                let heard = !heardText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                guard EndOfTurn.shouldStop(heard: heard, quietFor: now.timeIntervalSince(lastChange),
+                                           waited: now.timeIntervalSince(started)) else { continue }
+                await self.captureCoordinator.stopCapture()
+                // If Piko came on screen meanwhile, Home owns the session (follow-ups, idle release).
+                if releaseMicrophone, !self.isOnScreen, self.session.currentPhase == .armed {
+                    await self.session.disarm()
+                }
+                return
+            }
+        }
+    }
+
     /// Stop from the Live Activity: end any capture, release the microphone and remove the
     /// activity immediately. Called directly by `StopSessionIntent` in the app process.
     func stopFromLiveActivity() async {
         armRequestID = UUID()
+        backgroundTurnTask?.cancel()
+        backgroundTurnTask = nil
         onStopRequested?()
         if session.currentPhase == .capturing || captureCoordinator.isTidying {
             await captureCoordinator.stopCapture(endSession: true)

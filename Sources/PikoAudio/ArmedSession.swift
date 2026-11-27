@@ -10,7 +10,8 @@ extension AVAudioPCMBuffer: @unchecked Sendable {}
 /// Owns the microphone. The one object allowed to touch AVAudioSession.
 ///
 /// `arm()` must be called while the app is on screen — CONSTRAINTS C2 makes background
-/// activation impossible, and no accessory, intent or notification changes that. Once armed,
+/// activation impossible, and no accessory or notification changes that. The one exception is
+/// a user-fired AudioRecordingIntent (`SessionCoordinator.arm(fromSystemIntent:)`). Once armed,
 /// the session survives backgrounding via the `audio` background mode (C3).
 public protocol ArmedSession: Sendable {
     @MainActor var phase: AsyncStream<SessionPhase> { get }

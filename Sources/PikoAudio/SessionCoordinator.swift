@@ -82,8 +82,15 @@ public final class SessionCoordinator: ArmedSession {
     }
 
     public func arm() async throws {
+        try await arm(fromSystemIntent: false)
+    }
+
+    /// `fromSystemIntent` is only for an AudioRecordingIntent's `perform()`, the one sanctioned
+    /// background start. The system can still refuse there; `audioSession.activate()` throws and
+    /// the caller continues in the foreground.
+    public func arm(fromSystemIntent: Bool) async throws {
         try Task.checkCancellation()
-        guard isForeground() else { throw PikoError.notForeground }
+        guard fromSystemIntent || isForeground() else { throw PikoError.notForeground }
         guard currentPhase == .idle else { return }
 
         sessionEpoch += 1

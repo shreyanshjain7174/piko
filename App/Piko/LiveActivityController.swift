@@ -25,21 +25,24 @@ public final class LiveActivityController {
 
     /// Adopts an already-running Activity (process relaunched mid-session) instead of
     /// requesting a duplicate — 07-RESEARCH.md Pattern 2.
-    public func start(skin: Skin) async {
+    /// Returns whether an Activity is showing, so an AudioRecordingIntent can refuse to record
+    /// without one (the system stops a recording that has no Live Activity).
+    @discardableResult
+    public func start(skin: Skin) async -> Bool {
         defer {
             currentPhase = .armed
             currentWords = 0
             assistant = nil
         }
 
-        if let activity, activity.activityState == .active, !endingActivityIDs.contains(activity.id) { return }
+        if let activity, activity.activityState == .active, !endingActivityIDs.contains(activity.id) { return true }
         activity = nil
         if let existing = Activity<PikoAttributes>.activities.first(where: {
             $0.activityState == .active && !endingActivityIDs.contains($0.id)
         }) {
             activity = existing
             startHeartbeat()
-            return
+            return true
         }
 
         let attributes = PikoAttributes(skin: skin)
@@ -55,8 +58,10 @@ public final class LiveActivityController {
         do {
             activity = try Activity<PikoAttributes>.request(attributes: attributes, content: content, pushType: nil)
             startHeartbeat()
+            return true
         } catch {
             print("LiveActivityController: Live Activity unavailable (\(type(of: error)))")
+            return false
         }
     }
 
