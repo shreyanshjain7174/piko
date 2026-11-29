@@ -93,12 +93,12 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate {
     }
 }
 
-/// Clash checks against the user's calendar. Needs full calendar access, asked the first time
-/// Piko is about to add an event.
+/// Clash checks against the user's calendar. Only with full access already granted: this never
+/// prompts, so a check off screen or before the first event cannot raise a permission sheet.
 struct EventKitCalendar: CalendarContext {
     func busy(from start: Date, to end: Date) async -> [String] {
+        guard EKEventStore.authorizationStatus(for: .event) == .fullAccess else { return [] }
         let store = EKEventStore()
-        guard (try? await store.requestFullAccessToEvents()) == true else { return [] }
         let predicate = store.predicateForEvents(withStart: start, end: end, calendars: nil)
         return store.events(matching: predicate)
             .filter { !$0.isAllDay && $0.startDate < end && $0.endDate > start }

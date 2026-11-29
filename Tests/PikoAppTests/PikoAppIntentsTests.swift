@@ -238,6 +238,14 @@ struct PikoAppIntentsTests {
         #expect(reply.contains("Open Piko to confirm"))
     }
 
+    @Test("The clash check never asks for calendar access; without full access it finds no clashes",
+          .timeLimit(.minutes(1)))
+    func clashCheckNeverPrompts() async {
+        guard EKEventStore.authorizationStatus(for: .event) != .fullAccess else { return }
+        let start = Date.now
+        #expect(await EventKitCalendar().busy(from: start, to: start.addingTimeInterval(3_600)).isEmpty)
+    }
+
     @Test("Off screen, a granted tool whose permission is not yet determined waits for Home")
     func undeterminedPermissionWaitsForHome() async throws {
         let path = intentFixturePath()

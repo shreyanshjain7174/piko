@@ -36,17 +36,17 @@
 		<string>mailto</string>
 	</array>
 	<key>NSAlarmKitUsageDescription</key>
-	<string>Piko starts timers you ask for on this iPhone, only after you confirm.</string>
+	<string>Piko starts the timers you ask for on this iPhone. You can make it ask first in Piko's settings.</string>
 	<key>NSAppleMusicUsageDescription</key>
-	<string>Piko plays songs or playlists from your on-device library, only after you confirm.</string>
+	<string>Piko plays the songs or playlists you ask for from your library. You can make it ask first in Piko's settings.</string>
 	<key>NSCalendarsFullAccessUsageDescription</key>
-	<string>Piko checks your calendar for clashes and adds events only after you say yes.</string>
+	<string>Piko checks your calendar for clashes and adds the events you ask for. You can make it ask first in Piko's settings.</string>
 	<key>NSContactsUsageDescription</key>
-	<string>Piko looks up contacts you ask for when drafting a message or email, only after you confirm.</string>
+	<string>Piko looks up the contacts you ask for, to draft a message or email. You can make it ask first in Piko's settings.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Piko turns what you say into text. Audio never leaves this phone.</string>
 	<key>NSRemindersFullAccessUsageDescription</key>
-	<string>Piko saves the reminders you tell it about to Reminders, only when you tap Save.</string>
+	<string>Piko adds the reminders you ask for. You can make it ask first in Piko's settings.</string>
 	<key>NSSupportsLiveActivities</key>
 	<true/>
 	<key>UIBackgroundModes</key>

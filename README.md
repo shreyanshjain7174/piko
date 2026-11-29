@@ -1,7 +1,7 @@
 # Piko
 
-Piko is an on-device agent layer for iPhone. It remembers your context, asks before acting,
-completes approved tasks, and keeps the core loop on the device.
+Piko is an on-device agent layer for iPhone. It remembers your context, does the tasks you
+allow it to, asks before anything else, and keeps the core loop on the device.
 
 Piko is task-first: start with a spoken or typed request rather than transcription alone. Piko
 files approved reminders and notes, and answers questions from your local history. The Piko

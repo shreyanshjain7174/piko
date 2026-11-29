@@ -122,6 +122,8 @@ final class HomeViewModel: ObservableObject {
     }
     private var clarification: Clarification?
     private var actionRequest: String?
+    /// What `holdForHome` queues: the original request of a clarified turn. Set with `actionRequest`.
+    private var actionHomeRequest: String?
     private var actionSession: UUID?
     private var actionCaptureID: UUID?
     private let speaker = Speaker()
@@ -1284,6 +1286,8 @@ final class HomeViewModel: ObservableObject {
                     guard isCurrent(requestID, session: session) else { return }
                     conversation = talk
                     actionRequest = request
+                    // Home has no clarification state for "original\nanswer"; it re-asks the original.
+                    actionHomeRequest = pending?.original ?? request
                     actionSession = session
                     actionCaptureID = result.id
                     await handle(reply, requestID: requestID, userText: result.shipped,
@@ -1378,6 +1382,7 @@ final class HomeViewModel: ObservableObject {
                 conversation = talk
                 engineCaption = "Rules · Explicit personal memory"
                 actionRequest = origin.text
+                actionHomeRequest = origin.text
                 actionSession = session
                 actionCaptureID = capture.id
                 if let existing, case .confirm(let prompt) = reply {
@@ -1767,6 +1772,7 @@ final class HomeViewModel: ObservableObject {
         app.queueAskForHome(request)
         conversation = Conversation()
         actionRequest = nil
+        actionHomeRequest = nil
         actionSession = nil
         actionCaptureID = nil
         assistant = nil
@@ -1786,7 +1792,7 @@ final class HomeViewModel: ObservableObject {
         // waits for Home, the way a Siri ask does. Background-capable steps still run.
         if !app.isOnScreen, let request = actionRequest,
            ToolGrants.backgroundRoute(for: plan, authorization: OffScreenAuthorization.current()) == .queueForHome {
-            holdForHome(request)
+            holdForHome(actionHomeRequest ?? request)
             return
         }
         let decided = conversation
