@@ -108,6 +108,12 @@ struct DecisionBenchmarkTests {
         #expect(!email.pass)
         #expect(email.productPass, "\(email.reason)")
 
+        let invalid = try await record("Look up Riya in my contacts", draft: .init(
+            kind: "act", reply: "Done.", steps: [.init(tool: ToolName.contact, text: "Riya", when: nil)]))
+        #expect(!invalid.pass)
+        #expect(invalid.productPass, "\(invalid.reason)")
+        #expect(invalid.reason.hasPrefix("rules fallback (Parser matched explicit contact.lookup request"))
+
         let pronoun = try await record("Remind me about it", draft: .init(
             kind: "act", reply: "", steps: [.init(tool: ToolName.reminder, text: "Remind me about it", when: nil)]))
         #expect(!pronoun.pass)

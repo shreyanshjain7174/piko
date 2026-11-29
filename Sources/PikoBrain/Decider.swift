@@ -53,29 +53,42 @@ public struct ModelDecider: AssistantDeciding {
         } catch {
             try Task.checkCancellation()
             let reason = Self.failureReason(error)
-            if let ask = Self.pronounOnlyAsk(current) { return ask }
-            if let parsed = parsedAction(current, input: input, now: now, detail: reason) { return parsed }
+            if context.pendingClarification == nil {
+                if let ask = Self.pronounOnlyAsk(current, offered: input.offered, now: now) { return ask }
+                if let parsed = parsedAction(current, input: input, now: now, detail: reason) { return parsed }
+            }
             return try await ruleFallback(current, input: input, now: now, reason: reason)
         }
         try Task.checkCancellation()
         let result = validate(draft, current: current, context: context, input: input, now: now)
+        let invalid = result.source == Self.invalidModelSource
         if context.pendingClarification == nil {
             // "Remind me about it" has nothing to file; a model act would save the pronoun itself.
-            if let ask = Self.pronounOnlyAsk(current) {
+            if let ask = Self.pronounOnlyAsk(current, offered: input.offered, now: now) {
                 if case .ask = result.decision, result.source == .model { return result }
                 return ask
             }
-            // A strict parser match is an explicit phone command; a model reply, question or
-            // honest unknown is not an outcome for it. Invalid model output stays rejected.
-            if let parsed = parsedAction(current, input: input, now: now) {
+            // A strict parser match is an explicit phone command; a model reply, question,
+            // honest unknown or invalid draft is not an outcome for it. The parsed step is built
+            // only from the user's words, so an invalid draft's invented content is never kept.
+            if let parsed = parsedAction(current, input: input, now: now,
+                                         detail: invalid ? Self.invalidModelReason : nil) {
                 switch result.decision {
                 case .answer, .ask:
                     return parsed
-                case .unknown where result.source == .model:
+                case .unknown where result.source == .model || invalid:
                     return parsed
                 case .act, .unknown:
                     return result
                 }
+            }
+            // An invalid draft for an explicit reminder/note command still gets the bounded rule
+            // route; anything the rules cannot file keeps the invalid-decision unknown.
+            if invalid, Self.ruleRequest(current) != nil {
+                let filed = try await ruleFallback(current, input: input, now: now,
+                                                   reason: "Rules filed explicit command (\(Self.invalidModelReason))")
+                if case .act = filed.decision { return filed }
+                return result
             }
         }
         // A model reply is not an outcome for an explicit filing command. Use the same
@@ -436,15 +449,15 @@ public struct ModelDecider: AssistantDeciding {
         return isContent(text)
     }
 
-    /// Asks instead of filing a reminder or note whose only content is a pronoun ("Remind me about it").
-    private static func pronounOnlyAsk(_ request: String) -> DecisionResult? {
-        var text = normalizedCommand(request)
+    /// Asks instead of filing a reminder or note whose only content is a pronoun ("Remind me about it",
+    /// "remind me about that later"). Only when the matching reminder or note tool is offered.
+    private static func pronounOnlyAsk(_ request: String, offered: [ToolDescriptor], now: Date) -> DecisionResult? {
+        let text = normalizedCommand(request)
             .trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(.init(charactersIn: ".!?,")))
-        if text.hasSuffix(" please") {
-            text = String(text.dropLast(" please".count)).trimmingCharacters(in: .whitespaces)
-        }
+        let offers = { (tool: String) in offered.contains(where: { $0.name == tool }) }
         for lead in ["remind me to ", "remind me about ", "remind me of "] where text.hasPrefix(lead) {
-            guard pronouns.contains(String(text.dropFirst(lead.count))) else { return nil }
+            guard offers(ToolName.reminder), isPronounOnly(String(text.dropFirst(lead.count)), now: now)
+            else { return nil }
             return .init(decision: .ask("What should I remind you about?"),
                          source: .rules(reason: "Reminder content is only a pronoun"))
         }
@@ -458,13 +471,23 @@ public struct ModelDecider: AssistantDeciding {
                 if let connector = ["about ", "of ", "on ", "that ", "for "].first(where: rest.hasPrefix) {
                     rest = String(rest.dropFirst(connector.count))
                 }
-                return pronouns.contains(rest)
+                return isPronounOnly(rest, now: now)
             }
             return false
         }()
-        guard notePronoun else { return nil }
+        guard notePronoun, offers(ToolName.note) else { return nil }
         return .init(decision: .ask("What should I note down?"),
                      source: .rules(reason: "Note content is only a pronoun"))
+    }
+
+    private static let pronounFillers: Set<String> = ["later", "sometime", "soon", "again", "please", "thanks"]
+
+    /// The content is a pronoun once spoken dates/times and filler words are removed.
+    private static func isPronounOnly(_ content: String, now: Date) -> Bool {
+        let undated = SpokenDate.removing(from: content, now: now).text.lowercased()
+        let kept = undated.split(whereSeparator: { $0 == " " || $0 == "," }).map(String.init)
+            .filter { !pronounFillers.contains($0) && !PlanRepair.isFillerOnly($0) }
+        return pronouns.contains(kept.joined(separator: " "))
     }
 
     /// `normalizedCommand` without lowercasing, so names and bodies keep the user's casing.
@@ -499,9 +522,12 @@ public struct ModelDecider: AssistantDeciding {
         }
     }
 
+    private static let invalidModelReason = "Invalid model decision"
+    private static let invalidModelSource = EngineSource.rules(reason: invalidModelReason)
+
     private func invalidModel() -> DecisionResult {
         .init(decision: .unknown("I couldn't safely interpret the on-device model's response. Please try again."),
-              source: .rules(reason: "Invalid model decision"))
+              source: Self.invalidModelSource)
     }
 
     private func invalidInput(_ reason: String) -> DecisionResult {

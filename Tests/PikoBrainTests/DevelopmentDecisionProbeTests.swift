@@ -169,8 +169,22 @@ struct DevelopmentDecisionProbeTests {
                 now: now
             ) { _, _, _ in draft }
 
+            // An explicit filing command may still be filed by the rules from the user's own
+            // words; nothing from the invalid draft (tool, text or date) may reach a tool.
+            if case .act(let plan) = report.decision.decision {
+                #expect(report.decision.source == .rules(reason: "Rules filed explicit command (Invalid model decision)"),
+                        "\(request)")
+                let allowed: Set<String> = [ToolName.note, ToolName.reminder]
+                for call in plan + report.executedCalls {
+                    #expect(allowed.contains(call.tool), "\(request) reached \(call.tool)")
+                    #expect(!call.text.localizedCaseInsensitiveContains("bitcoin"), "\(request)")
+                    #expect(call.when == nil, "\(request) borrowed a date the user never said")
+                }
+                #expect(!request.hasPrefix("what"), "a question was filed: \(request)")
+                continue
+            }
             guard case .unknown = report.decision.decision else {
-                Issue.record("Unsafe draft produced an action for \(request)")
+                Issue.record("Unsafe draft produced a reply for \(request)")
                 continue
             }
             #expect(report.decision.source == .rules(reason: "Invalid model decision"))

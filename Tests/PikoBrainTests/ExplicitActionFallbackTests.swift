@@ -178,12 +178,139 @@ struct ExplicitActionFallbackTests {
         #expect(result.source == .model)
     }
 
-    @Test func invalidModelDecisionIsNotOverridden() async throws {
+    // MARK: - Invalid model drafts (weaker on-device models)
+
+    private static let invalidReason = "Invalid model decision"
+
+    @Test func invalidDraftUsesTheUsersDestinationNeverTheInventedOne() async throws {
         let result = try await decide("Directions to Bengaluru Airport", .init(kind: "act", reply: "", steps: [
             .init(tool: ToolName.maps, text: "directions to Paris", when: nil),
         ]))
-        guard case .unknown = result.decision else { Issue.record("invented destination acted"); return }
-        #expect(result.source == .rules(reason: "Invalid model decision"))
+        guard case .act(let calls) = result.decision else { Issue.record("expected parsed maps act"); return }
+        #expect(calls.map(\.tool) == [ToolName.maps])
+        #expect(calls.map(\.text) == ["directions to Bengaluru Airport"])
+        #expect(!calls.contains { $0.text.contains("Paris") })
+        #expect(result.source == .rules(reason: "Parser matched explicit maps.open request (\(Self.invalidReason))"))
+    }
+
+    @Test func invalidDraftPlusParseableRequestYieldsParserAct() async throws {
+        let malformed: [ModelDecider.Draft] = [
+            .init(kind: "act", reply: "Done.", steps: [.init(tool: ToolName.note, text: "x", when: nil)]),
+            .init(kind: "mystery", reply: "", steps: []),
+            .init(kind: "answer", reply: "  ", steps: []),
+            .init(kind: "act", reply: "", steps: [.init(tool: "phone.wipe", text: "Riya", when: nil)]),
+        ]
+        let cases: [(String, String, String)] = [
+            ("Text Riya: I am running 10 minutes late", ToolName.message, "Riya: I am running 10 minutes late"),
+            ("Directions to Bengaluru Airport", ToolName.maps, "directions to Bengaluru Airport"),
+            ("Play Deep Focus", ToolName.music, "Deep Focus"),
+            ("Look up Riya in my contacts", ToolName.contact, "Riya"),
+            ("Run my Gym shortcut", ToolName.shortcut, "Gym"),
+            ("Email Alex about Friday lunch: Are we still on?", ToolName.mail,
+             "Alex about Friday lunch: Are we still on?"),
+            ("Set a 10 minute timer for pasta", ToolName.timer, "10 minute timer for pasta"),
+        ]
+        for draft in malformed {
+            for (request, tool, text) in cases {
+                let result = try await decide(request, draft)
+                guard case .act(let calls) = result.decision else {
+                    Issue.record("\(request) with \(draft.kind) stayed \(result.decision)"); continue
+                }
+                #expect(calls.map(\.tool) == [tool], "\(request)")
+                #expect(calls.map(\.text) == [text], "\(request)")
+                #expect(result.source == .rules(reason: "Parser matched explicit \(tool) request (\(Self.invalidReason))"))
+            }
+        }
+    }
+
+    @Test func invalidDraftPlusExplicitReminderYieldsRulesAct() async throws {
+        let result = try await decide("Remind me to buy oat milk tomorrow at 9am",
+                                      .init(kind: "act", reply: "", steps: [
+                                          .init(tool: ToolName.reminder, text: "Buy oat milk at the Goa shop", when: nil),
+                                      ]))
+        guard case .act(let calls) = result.decision else { Issue.record("explicit reminder abandoned"); return }
+        #expect(calls.map(\.tool) == [ToolName.reminder])
+        #expect(calls.map(\.text) == ["Buy oat milk"])
+        #expect(calls.first?.when != nil)
+        guard case .rules(let reason) = result.source else { Issue.record("rule act labelled model"); return }
+        #expect(reason.contains(Self.invalidReason))
+
+        let note = try await decide("Save a note that the blue umbrella is in the car",
+                                    .init(kind: "mystery", reply: "", steps: []))
+        guard case .act(let noteCalls) = note.decision else { Issue.record("explicit note abandoned"); return }
+        #expect(noteCalls.map(\.tool) == [ToolName.note])
+    }
+
+    @Test func invalidDraftPlusNonCommandStaysUnknown() async throws {
+        for request in ["What is the capital of Australia?", "What are directions in Swift?", "tell me a joke"] {
+            let result = try await decide(request, .init(kind: "act", reply: "", steps: [
+                .init(tool: ToolName.maps, text: "Paris", when: nil),
+            ]))
+            guard case .unknown = result.decision else { Issue.record("\(request) acted"); continue }
+            #expect(result.source == .rules(reason: Self.invalidReason), "\(request)")
+        }
+    }
+
+    @Test func invalidDraftFallbackNeedsTheToolOffered() async throws {
+        let notesOnly = [ToolDescriptor(name: ToolName.note, summary: "Save a note", risk: .local)]
+        for request in ["Directions to Bengaluru Airport", "Remind me to buy oat milk"] {
+            let result = try await decide(request, .init(kind: "mystery", reply: "", steps: []), tools: notesOnly)
+            guard case .unknown = result.decision else { Issue.record("\(request) used an unoffered tool"); continue }
+            #expect(result.source == .rules(reason: Self.invalidReason), "\(request)")
+        }
+    }
+
+    @Test func invalidDraftWithPendingClarificationIsNotOverridden() async throws {
+        let context = DecisionContext(pendingClarification: .init(
+            originalRequest: "Play Deep Focus", question: "Which app should I use?"))
+        let result = try await decide("Play Deep Focus", .init(kind: "mystery", reply: "", steps: []),
+                                      context: context)
+        #expect(result.source == .rules(reason: Self.invalidReason))
+        guard case .unknown = result.decision else { Issue.record("pending clarification overridden"); return }
+    }
+
+    // MARK: - Review minors
+
+    @Test func generationFailureWithPendingClarificationSkipsParserAndPronounGuard() async throws {
+        let failing = ModelDecider(generate: { _, _, _ in throw PikoError.brainUnavailable("modelNotReady") })
+        for request in ["Play Deep Focus", "Remind me about it"] {
+            let context = DecisionContext(pendingClarification: .init(
+                originalRequest: request, question: "Which one did you mean?"))
+            let result = try await failing.decide(request, context: context, tools: tools, now: now)
+            #expect(!parsed(result), "\(request)")
+            #expect(result.decision != .ask("What should I remind you about?"), "\(request)")
+        }
+    }
+
+    @Test func pronounWithDateOrFillerStillAsks() async throws {
+        for request in ["Remind me about it tomorrow", "remind me about that later", "Remind me about it at 5pm please",
+                        "Remind me about this on Friday", "Make a note of it tomorrow"] {
+            let result = try await decide(request, .init(kind: "act", reply: "", steps: [
+                .init(tool: ToolName.reminder, text: "It", when: "tomorrow"),
+            ]))
+            guard case .ask(let question) = result.decision else {
+                Issue.record("\(request) did not ask: \(result.decision)"); continue
+            }
+            #expect(["What should I remind you about?", "What should I note down?"].contains(question), "\(request)")
+        }
+        let real = try await decide("Remind me about the dentist tomorrow", .init(kind: "act", reply: "", steps: [
+            .init(tool: ToolName.reminder, text: "The dentist", when: "tomorrow"),
+        ]))
+        #expect(real.source == .model)
+    }
+
+    @Test func pronounAskNeedsTheReminderOrNoteToolOffered() async throws {
+        let calendarOnly = [ToolDescriptor(name: ToolName.calendar, summary: "Add an event", risk: .external)]
+        let reminder = try await decide("Remind me about it", .init(kind: "answer", reply: "Sure.", steps: []),
+                                        tools: calendarOnly)
+        #expect(reminder.decision != .ask("What should I remind you about?"))
+        let note = try await decide("Make a note of it", .init(kind: "answer", reply: "Sure.", steps: []),
+                                    tools: calendarOnly)
+        #expect(note.decision != .ask("What should I note down?"))
+        let remindersOnly = [ToolDescriptor(name: ToolName.reminder, summary: "Create a reminder", risk: .external)]
+        let offered = try await decide("Remind me about it", .init(kind: "answer", reply: "Sure.", steps: []),
+                                       tools: remindersOnly)
+        #expect(offered.decision == .ask("What should I remind you about?"))
     }
 
     @Test func onlyOfferedToolsAreUsed() async throws {

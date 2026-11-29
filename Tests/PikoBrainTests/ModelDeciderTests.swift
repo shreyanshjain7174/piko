@@ -17,6 +17,20 @@ private actor DecisionProbe {
         ToolDescriptor(name: ToolName.note, summary: "Save a note", risk: .local),
     ]
 
+    /// An invalid model draft may still let the rules or parser file the user's own words for an
+    /// explicit command, but never the model's content and never with model provenance.
+    private func keepsOnlyUserWords(_ result: DecisionResult, forbidden: [String]) -> Bool {
+        guard case .rules = result.source else { return false }
+        switch result.decision {
+        case .unknown:
+            return true
+        case .act(let calls):
+            return !calls.contains { call in forbidden.contains { call.text.localizedCaseInsensitiveContains($0) } }
+        case .answer, .ask:
+            return false
+        }
+    }
+
     @Test func modelAnswerAndQuestionAreTypedAndLabelled() async throws {
         let answer = try await ModelDecider(generate: { _, _, _ in
             .init(kind: "answer", reply: "A pun is a play on words.", steps: [])
@@ -131,11 +145,16 @@ private actor DecisionProbe {
             .init(kind: "answer", reply: "Done.", steps: [.init(tool: ToolName.note, text: "Milk", when: nil)]),
         ]
         for draft in drafts {
-            let result = try await ModelDecider(generate: { _, _, _ in draft })
-                .decide("save a note about milk", context: .init(), tools: tools, now: now)
+            let decider = ModelDecider(generate: { _, _, _ in draft })
+            let result = try await decider.decide("tell me about milk", context: .init(), tools: tools, now: now)
             guard case .unknown = result.decision else { Issue.record("malformed decision acted"); continue }
             guard case .rules(let reason) = result.source else { Issue.record("mislabelled model"); continue }
             #expect(reason.contains("Invalid model decision"))
+            // An explicit note command still files the user's own words through the rules.
+            let command = try await decider.decide("save a note about milk", context: .init(), tools: tools, now: now)
+            guard case .act(let calls) = command.decision else { Issue.record("explicit note abandoned"); continue }
+            #expect(calls.map(\.tool) == [ToolName.note])
+            #expect(command.source == .rules(reason: "Rules filed explicit command (Invalid model decision)"))
         }
     }
 
@@ -150,8 +169,11 @@ private actor DecisionProbe {
                 .init(kind: "act", reply: "", steps: [valid, unsafe])
             }).decide("save a note about milk", context: .init(),
                       tools: [ToolDescriptor(name: ToolName.note, summary: "", risk: .local)], now: now)
-            guard case .unknown = result.decision else { Issue.record("unsafe subset survived"); continue }
             guard case .rules = result.source else { Issue.record("unsafe plan labelled model"); continue }
+            // The rule route may file the user's note; no part of the model's plan survives.
+            if case .act(let calls) = result.decision {
+                #expect(calls.allSatisfy { $0.tool == ToolName.note && $0.text != "Milk" }, "unsafe subset survived")
+            }
         }
     }
 
@@ -175,8 +197,7 @@ private actor DecisionProbe {
         #expect(call.when.map { Calendar.current.component(.hour, from: $0) } == 9)
 
         let invented = try await decider.decide(request, context: .init(), tools: tools, now: now)
-        guard case .unknown = invented.decision else { Issue.record("invented trip acted"); return }
-        guard case .rules = invented.source else { Issue.record("invented trip labelled model"); return }
+        #expect(keepsOnlyUserWords(invented, forbidden: ["Goa"]), "invented trip acted: \(invented)")
     }
 
     @Test func oldContextCannotSupplySchedulingDateEvenWhenTripIsGrounded() async throws {
@@ -194,8 +215,12 @@ private actor DecisionProbe {
         ] {
             let result = try await ModelDecider(generate: { _, _, _ in draft })
                 .decide(request, context: context, tools: tools, now: now)
-            guard case .unknown = result.decision else { Issue.record("old date borrowed"); continue }
-            guard case .rules = result.source else { Issue.record("old date labelled model"); continue }
+            #expect(keepsOnlyUserWords(result, forbidden: ["Goa", "Friday"]), "old content borrowed: \(result)")
+            if case .act(let calls) = result.decision {
+                // Any rule-filed date is the current request's "tomorrow at 9", never Friday at 4.
+                let tomorrow = try #require(Calendar.current.date(byAdding: .day, value: 1, to: now))
+                #expect(calls.allSatisfy { $0.when.map { Calendar.current.isDate($0, inSameDayAs: tomorrow) } ?? true })
+            }
         }
     }
 
@@ -325,19 +350,19 @@ private actor DecisionProbe {
         }
         let hiddenFact = try await decider.decide(
             request, context: .init(facts: unrelated + [fact]), tools: tools, now: now)
-        guard case .unknown = hiddenFact.decision else { Issue.record("sixth fact leaked into action"); return }
+        #expect(keepsOnlyUserWords(hiddenFact, forbidden: ["Goa"]), "sixth fact leaked into action")
         let history = (0..<5).map { CaptureResult(raw: "Unrelated \($0)", shipped: "Something else") }
         let hiddenCapture = try await decider.decide(
             request, context: .init(history: history + [CaptureResult(raw: "Goa", shipped: "Our Goa trip")]),
             tools: tools, now: now)
-        guard case .unknown = hiddenCapture.decision else { Issue.record("sixth capture leaked"); return }
+        #expect(keepsOnlyUserWords(hiddenCapture, forbidden: ["Goa"]), "sixth capture leaked")
         let hiddenExchange = try await decider.decide(
             request, context: .init(recent: [
                 .init(user: "I have a Goa trip", reply: "Goa trip"),
                 .init(user: "A different plan", reply: "I heard you"),
                 .init(user: "Another plan", reply: "I heard that too"),
             ]), tools: tools, now: now)
-        guard case .unknown = hiddenExchange.decision else { Issue.record("third-oldest exchange leaked"); return }
+        #expect(keepsOnlyUserWords(hiddenExchange, forbidden: ["Goa"]), "third-oldest exchange leaked")
     }
 }
 

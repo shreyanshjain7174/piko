@@ -269,15 +269,17 @@ struct PhoneActionTests {
         }
         #expect(scCalls.first?.text == "Gym")
 
-        // Invented noun after a boilerplate prefix MUST still be rejected!
+        // Invented noun after a boilerplate prefix MUST still be rejected: only the user's place survives.
         let invented = try await ModelDecider(generate: { _, _, _ in
             .init(kind: "act", reply: "", steps: [
                 .init(tool: ToolName.maps, text: "Open Apple Maps for directions to Paris", when: nil),
             ])
         }).decide("Directions to Bengaluru Airport", context: .init(), tools: tools, now: now)
-        guard case .unknown = invented.decision else {
-            Issue.record("Invented destination after boilerplate prefix must be rejected"); return
+        guard case .act(let inventedCalls) = invented.decision else {
+            Issue.record("Explicit directions should fall back to the parsed destination"); return
         }
+        #expect(inventedCalls.map(\.text) == ["directions to Bengaluru Airport"])
+        #expect(invented.source == .rules(reason: "Parser matched explicit maps.open request (Invalid model decision)"))
     }
 
     @Test func mapsParsesVerblessDirectionPhrasings() throws {
@@ -322,13 +324,17 @@ struct PhoneActionTests {
             #expect(PhoneActionParser.mapsURL(from: calls[0].text)?.scheme == "maps")
         }
 
-        // Invented destination is still rejected for a verb-less direction request.
+        // Invented destination is still rejected for a verb-less direction request; the parser
+        // keeps the user's own destination instead.
         let invented = try await ModelDecider(generate: { _, _, _ in
             .init(kind: "act", reply: "", steps: [.init(tool: ToolName.maps, text: "Take me to Lalbagh", when: nil)])
         }).decide("Take me to Cubbon Park", context: .init(), tools: tools, now: now)
-        guard case .unknown = invented.decision else {
-            Issue.record("Invented destination must be rejected"); return
+        guard case .act(let inventedCalls) = invented.decision else {
+            Issue.record("Explicit directions should fall back to the parsed destination"); return
         }
+        #expect(inventedCalls.map(\.text) == ["directions to Cubbon Park"])
+        #expect(!inventedCalls.contains { $0.text.contains("Lalbagh") })
+        guard case .rules = invented.source else { Issue.record("parser act labelled model"); return }
 
         // "directions" alone is not a maps command.
         for question in ["What are directions in Swift?", "Directions in Swift?"] {
