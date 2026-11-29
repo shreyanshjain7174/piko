@@ -18,12 +18,14 @@ private struct NoteDecider: AssistantDeciding {
 @MainActor
 private final class PatGate {
     private var waiters: [CheckedContinuation<Void, Never>?] = []
+    private var closed = false
 
     nonisolated func wait() async {
         await enqueue()
     }
 
     private func enqueue() async {
+        guard !closed else { return }
         await withCheckedContinuation { waiters.append($0) }
     }
 
@@ -31,12 +33,23 @@ private final class PatGate {
         for _ in 0..<1_000 where waiters.count < count {
             await Task.yield()
         }
+        if waiters.count < count {
+            releaseAll()
+        }
         try #require(waiters.count >= count)
     }
 
     func release(_ index: Int) {
         waiters[index]?.resume()
         waiters[index] = nil
+    }
+
+    func releaseAll() {
+        closed = true
+        for index in waiters.indices {
+            waiters[index]?.resume()
+            waiters[index] = nil
+        }
     }
 }
 
@@ -132,10 +145,14 @@ struct PikoCompanionInteractionTests {
         // Each pat's wait ends only when the test says so: no wall-clock margins.
         let gate = PatGate()
         let pat = PikoPatState(sleep: { _ in await gate.wait() })
-        defer { pat.shutdown() }
+        defer {
+            gate.releaseAll()
+            pat.shutdown()
+        }
         pat.configure(activity: .idle, isActive: true, reduceMotion: false, onPat: {})
         #expect(pat.pat())
         let first = try #require(pat.resetTask)
+        try await gate.waitForWaiters(1)
         pat.configure(activity: .idle, isActive: false, reduceMotion: false, onPat: {})
         pat.configure(activity: .idle, isActive: true, reduceMotion: false, onPat: {})
         #expect(pat.accessibilityValue == "Quietly here")
@@ -156,10 +173,14 @@ struct PikoCompanionInteractionTests {
     func repeatPatRestartsTheWait() async throws {
         let gate = PatGate()
         let pat = PikoPatState(sleep: { _ in await gate.wait() })
-        defer { pat.shutdown() }
+        defer {
+            gate.releaseAll()
+            pat.shutdown()
+        }
         pat.configure(activity: .idle, isActive: true, reduceMotion: false, onPat: {})
         #expect(pat.pat())
         let first = try #require(pat.resetTask)
+        try await gate.waitForWaiters(1)
         #expect(pat.pat())
         let second = try #require(pat.resetTask)
         try await gate.waitForWaiters(2)
