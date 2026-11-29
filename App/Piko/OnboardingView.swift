@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import PikoKit
 import PikoUI
 
 /// Apple gives no API to detect whether a custom keyboard is installed/enabled (privacy —
@@ -10,14 +11,15 @@ import PikoUI
 struct OnboardingView: View {
     @Binding var isPresented: Bool
     @Environment(\.pikoTheme) private var theme
+    @Environment(\.pikoTint) private var tint
 
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 24) {
                     HStack(alignment: .center, spacing: 14) {
-                        PikoFace(phase: .armed, skin: theme.skin)
-                            .frame(width: 64, height: 68)
+                        PikoFace(mood: .rest, tint: tint)
+                            .frame(width: 64, height: 64)
                         Text("Four steps and I’m in every app.")
                             .font(.title2.weight(.semibold))
                             .foregroundStyle(theme.ink)

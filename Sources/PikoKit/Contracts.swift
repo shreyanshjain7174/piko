@@ -86,15 +86,31 @@ public struct SessionState: Codable, Sendable, Equatable {
     public var heartbeat: Date
     public var skin: Skin
     public var profile: Profile
+    /// The colour of Piko's face. Shared with the widget process like `skin`.
+    public var tint: PikoTint
 
     public init(phase: SessionPhase = .idle,
                 heartbeat: Date = .now,
                 skin: Skin = .cute,
-                profile: Profile = .message) {
+                profile: Profile = .message,
+                tint: PikoTint = .white) {
         self.phase = phase
         self.heartbeat = heartbeat
         self.skin = skin
         self.profile = profile
+        self.tint = tint
+    }
+
+    private enum CodingKeys: String, CodingKey { case phase, heartbeat, skin, profile, tint }
+
+    /// State written before the face colour existed carries no `tint`; it reads as white.
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        phase = try container.decode(SessionPhase.self, forKey: .phase)
+        heartbeat = try container.decode(Date.self, forKey: .heartbeat)
+        skin = try container.decode(Skin.self, forKey: .skin)
+        profile = try container.decode(Profile.self, forKey: .profile)
+        tint = (try? container.decodeIfPresent(PikoTint.self, forKey: .tint)) ?? .white
     }
 
     /// The keyboard shows "tap to arm" rather than a mic button when this is false.
@@ -213,4 +229,19 @@ public enum Profile: String, Codable, Sendable, CaseIterable {
 
 public enum Skin: String, Codable, Sendable, CaseIterable, Hashable {
     case cute, cool, hero, sparkle
+}
+
+/// The colour of Piko's face, picked by the user. Separate from `Skin`: the skin paints the room,
+/// the tint paints Piko. Mood changes Piko's expression, never this colour.
+public enum PikoTint: String, Codable, Sendable, CaseIterable, Hashable {
+    case white, babyPink, butterYellow, coolIndigo
+
+    public var displayName: String {
+        switch self {
+        case .white:        "White"
+        case .babyPink:     "Baby pink"
+        case .butterYellow: "Butter yellow"
+        case .coolIndigo:   "Cool indigo"
+        }
+    }
 }

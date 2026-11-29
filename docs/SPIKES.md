@@ -2,6 +2,9 @@
 
 ## Quiet-sidekick native renderer
 
+Superseded: the RealityKit pet was removed in favour of the 2D `PikoFace` (see ARCHITECTURE,
+"Quiet-sidekick companion"). The record below is kept as history.
+
 The app's small companion now uses original procedural RealityKit geometry in virtual nonAR
 mode. It does not use a WebView, camera session or downloaded character asset. Rendering stays
 inside the app target; the keyboard's light dependency closure is unchanged.

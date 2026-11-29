@@ -26,5 +26,23 @@ struct SkinSelectionTests {
         #expect(state?.phase == .armed)
         #expect(state?.profile == .code)
     }
+
+    @Test("Piko's colour is saved beside the skin and leaves the rest alone")
+    func appliesTintPreservingOtherFields() {
+        let channel = MockSessionChannel()
+        #expect(channel.readState()?.tint == nil)
+        channel.writeState(SessionState(phase: .armed, skin: .hero, profile: .code))
+
+        TintSelection.apply(.butterYellow, via: channel)
+
+        let state = channel.readState()
+        #expect(state?.tint == .butterYellow)
+        #expect(state?.skin == .hero)
+        #expect(state?.phase == .armed)
+        #expect(state?.profile == .code)
+
+        SkinSelection.apply(.cool, via: channel)
+        #expect(channel.readState()?.tint == .butterYellow, "picking a skin keeps the colour")
+    }
 }
 #endif

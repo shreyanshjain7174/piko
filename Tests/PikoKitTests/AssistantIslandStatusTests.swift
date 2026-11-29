@@ -46,13 +46,6 @@ struct AssistantIslandStatusTests {
         #expect(AssistantIslandStatus.Kind.failed.symbolName == "exclamationmark")
     }
 
-    @Test func thinkingWearsTheThinkingFaceAndTheRestTheCalmOne() {
-        #expect(AssistantIslandStatus.Kind.thinking.facePhase == .tidying)
-        for kind: AssistantIslandStatus.Kind in [.needsConfirm, .done, .failed] {
-            #expect(kind.facePhase == .armed)
-        }
-    }
-
     @Test func confirmLinkIsThePikoScheme() {
         #expect(AssistantIslandStatus.confirmURL?.absoluteString == "piko://confirm")
     }

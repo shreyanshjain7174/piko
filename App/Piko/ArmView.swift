@@ -61,6 +61,8 @@ final class HomeViewModel: ObservableObject {
     @Published private(set) var notice: String?
     @Published private(set) var needsMicrophoneSettings = false
     @Published private(set) var skin: Skin = .cute
+    /// The colour of Piko's face, shared with the widget through the app group like `skin`.
+    @Published private(set) var tint: PikoTint = .white
     @Published private(set) var microphonePermission = "Not requested"
     @Published private(set) var assistant: AssistantState? {
         didSet { if assistant != oldValue { showIsland(Self.islandStatus(for: assistant)) } }
@@ -611,8 +613,11 @@ final class HomeViewModel: ObservableObject {
         let app = self.app
         let nextPhase = app.captureCoordinator.isTidying ? SessionPhase.tidying : app.session.currentPhase
         if phase != nextPhase { phase = nextPhase }
-        let nextSkin = app.channel.readState()?.skin ?? .cute
+        let saved = app.channel.readState()
+        let nextSkin = saved?.skin ?? .cute
         if skin != nextSkin { skin = nextSkin }
+        let nextTint = saved?.tint ?? .white
+        if tint != nextTint { tint = nextTint }
         activity.setActive(phase == .capturing)
         switch AVAudioApplication.shared.recordPermission {
         case .granted: microphonePermission = "Allowed"
@@ -2008,6 +2013,12 @@ final class HomeViewModel: ObservableObject {
         self.skin = skin
     }
 
+    /// A running Live Activity keeps its colour; the next one starts in this one.
+    func selectTint(_ tint: PikoTint) {
+        TintSelection.apply(tint, via: app.channel)
+        self.tint = tint
+    }
+
     private func prepareSession() async throws {
         if app.session.currentPhase == .idle {
             try await app.armSession()
@@ -2154,8 +2165,7 @@ struct ArmView: View {
                         .padding(.bottom, 30)
                         Spacer(minLength: 0)
                         if model.isCompanionActive {
-                            CompanionPet(model: model, room: theme.ground,
-                                         isActive: isPetVisible && !showSetup)
+                            CompanionPet(model: model, isActive: isPetVisible && !showSetup)
                                 .frame(width: 172, height: 215)
                                 .onScrollVisibilityChange(threshold: 0.1) { isPetVisible = $0 }
                                 .accessibilityIdentifier("companion.pet")
@@ -2522,20 +2532,11 @@ struct ArmView: View {
 
 private struct CompanionPet: View {
     @ObservedObject var model: HomeViewModel
-    @ObservedObject private var activity: VoiceActivityModel
-    let room: Color
     let isActive: Bool
 
-    init(model: HomeViewModel, room: Color, isActive: Bool) {
-        self.model = model
-        self.room = room
-        self.isActive = isActive
-        _activity = ObservedObject(wrappedValue: model.activity)
-    }
-
     var body: some View {
-        PikoPetView(activity: model.petActivity, loudness: activity.level(),
-                    isActive: model.isCompanionActive && isActive, room: room, onPat: model.patPiko)
+        CompanionFace(activity: model.petActivity, tint: model.tint,
+                      isActive: model.isCompanionActive && isActive, onPat: model.patPiko)
     }
 }
 

@@ -265,7 +265,8 @@ final class AppComposition {
     /// and only for captures started in the foreground (ActivityKit's own rule).
     func showLiveActivity() async {
         guard UIApplication.shared.applicationState == .active else { return }
-        await liveActivityController.start(skin: channel.readState()?.skin ?? .cute)
+        let saved = channel.readState()
+        await liveActivityController.start(skin: saved?.skin ?? .cute, tint: saved?.tint ?? .white)
     }
 
     var isOnScreen: Bool { UIApplication.shared.applicationState == .active }
@@ -366,7 +367,9 @@ final class AppComposition {
             try await transcriber.prepare(locale: Locale(identifier: "en-IN"), allowDownload: false)
             guard armRequestID == requestID else { return .stopped }
             let hadActivity = liveActivityController.hasRunningActivity
-            showedActivity = await liveActivityController.start(skin: channel.readState()?.skin ?? .cute)
+            let saved = channel.readState()
+            showedActivity = await liveActivityController.start(
+                skin: saved?.skin ?? .cute, tint: saved?.tint ?? .white)
             createdActivity = showedActivity && !hadActivity
             guard showedActivity else { throw PikoError.audioUnavailable }
             guard armRequestID == requestID else { throw CancellationError() }

@@ -28,12 +28,6 @@ public struct AssistantIslandStatus: Codable, Hashable, Sendable {
             case .failed:       "couldn't do that"
             }
         }
-
-        /// Which of Piko's existing faces to wear: the thinking face while deciding, otherwise
-        /// the calm waiting face.
-        public var facePhase: SessionPhase {
-            self == .thinking ? .tidying : .armed
-        }
     }
 
     public static let maxLabelLength = 40

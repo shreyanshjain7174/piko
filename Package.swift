@@ -65,7 +65,7 @@ let package = Package(
                 "Voice.swift",
                 "FiledView.swift",
                 "LopLab.swift",
-                "Pet",
+                "CompanionFace.swift",
                 "Info.plist",
                 "Piko.entitlements",
             ]

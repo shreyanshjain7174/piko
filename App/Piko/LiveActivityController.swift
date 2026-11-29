@@ -31,7 +31,7 @@ public final class LiveActivityController {
     /// Returns whether an Activity is showing, so an AudioRecordingIntent can refuse to record
     /// without one (the system stops a recording that has no Live Activity).
     @discardableResult
-    public func start(skin: Skin) async -> Bool {
+    public func start(skin: Skin, tint: PikoTint = .white) async -> Bool {
         defer {
             currentPhase = .armed
             currentWords = 0
@@ -48,7 +48,7 @@ public final class LiveActivityController {
             return true
         }
 
-        let attributes = PikoAttributes(skin: skin)
+        let attributes = PikoAttributes(skin: skin, tint: tint)
         let initialState = PikoAttributes.ContentState(
             phase: .armed,
             words: 0,
@@ -56,7 +56,7 @@ public final class LiveActivityController {
         )
         let content = ActivityContent(state: initialState, staleDate: Date().addingTimeInterval(10 * 60))
 
-        // A failed request must not throw out of start(skin:) — arming the mic must succeed
+        // A failed request must not throw out of start(skin:tint:) — arming the mic must succeed
         // regardless of whether the supplementary Live Activity could be created.
         do {
             activity = try Activity<PikoAttributes>.request(attributes: attributes, content: content, pushType: nil)

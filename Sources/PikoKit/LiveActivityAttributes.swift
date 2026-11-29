@@ -51,9 +51,21 @@ public struct PikoAttributes: ActivityAttributes {
     }
 
     public var skin: Skin
+    /// The colour of Piko's face, fixed for the life of the activity like `skin`.
+    public var tint: PikoTint
 
-    public init(skin: Skin) {
+    public init(skin: Skin, tint: PikoTint = .white) {
         self.skin = skin
+        self.tint = tint
+    }
+
+    private enum CodingKeys: String, CodingKey { case skin, tint }
+
+    /// An activity started before the face colour existed carries no `tint`; it reads as white.
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        skin = try container.decode(Skin.self, forKey: .skin)
+        tint = (try? container.decodeIfPresent(PikoTint.self, forKey: .tint)) ?? .white
     }
 }
 #endif

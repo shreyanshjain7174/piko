@@ -35,39 +35,28 @@ enum PlanProbe {
     }
 
     private static func checkCompanion(app: AppComposition) async {
-        func findPet(in view: UIView) -> PikoPetSurface? {
-            if let pet = view as? PikoPetSurface { return pet }
-            return view.subviews.lazy.compactMap { findPet(in: $0) }.first
-        }
-        func currentPet() -> PikoPetSurface? {
-            UIApplication.shared.connectedScenes
-                .compactMap { $0 as? UIWindowScene }
-                .filter { $0.activationState == .foregroundActive }
-                .flatMap(\.windows)
-                .lazy.compactMap { findPet(in: $0) }.first
-        }
         func report(_ message: String) {
             FileHandle.standardOutput.write(Data((message + "\n").utf8))
         }
         do {
             for _ in 0..<50 {
-                if let pet = currentPet() {
-                    guard app.session.currentPhase == .idle, pet.accessibilityActivate() else {
+                if let pet = PikoPatState.onScreen {
+                    guard app.session.currentPhase == .idle, pet.pat() else {
                         report("PIKO_COMPANION_DEVICE_CHECK_FAILED: surface inactive or capture already active")
                         return
                     }
                     guard app.session.currentPhase == .idle,
-                          pet.accessibilityActivate(), app.session.currentPhase == .idle else {
+                          pet.pat(), app.session.currentPhase == .idle else {
                         report("PIKO_COMPANION_DEVICE_CHECK_FAILED: repeat pat changed capture")
                         return
                     }
                     // This is a gesture-path smoke check, not a speech-duration measurement.
-                    report("PIKO_COMPANION_DEVICE_CHECK_COMPLETE: native surface; two accessibility pats; no microphone")
+                    report("PIKO_COMPANION_DEVICE_CHECK_COMPLETE: Home face; two pats; no microphone")
                     return
                 }
                 try await Task.sleep(for: .milliseconds(100))
             }
-            report("PIKO_COMPANION_DEVICE_CHECK_FAILED: native surface did not appear")
+            report("PIKO_COMPANION_DEVICE_CHECK_FAILED: Home face did not appear")
         } catch {
             report("PIKO_COMPANION_DEVICE_CHECK_FAILED: \(error)")
         }

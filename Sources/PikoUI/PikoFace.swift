@@ -1,403 +1,178 @@
 import SwiftUI
 import PikoKit
 
-/// The character. One view, one state enum, four skins — never four views.
-/// Used by the app, the keyboard accessory row and the Live Activity, so it must stay cheap:
-/// the keyboard renders this inside a ~60 MB ceiling.
+/// The character: a soft round head, two oval eyes joined by a smile curve. One view for the app,
+/// the Dynamic Island and the Lock Screen. The user's `PikoTint` picks the colour; the mood picks
+/// only the expression. A plain `Canvas` with no animation, cheap enough for a Live Activity.
 public struct PikoFace: View {
-    public var phase: SessionPhase
-    public var skin: Skin
-    /// The frame of Piko's idle life (`SessionPhase.pose(beat:)`). Beat 0 is the phase's resting face.
-    public var beat: Int
+    public var mood: PikoMood
+    public var tint: PikoTint
 
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    public init(phase: SessionPhase, skin: Skin = .cute, beat: Int = 0) {
-        self.phase = phase
-        self.skin = skin
-        self.beat = beat
+    public init(mood: PikoMood = .rest, tint: PikoTint = .white) {
+        self.mood = mood
+        self.tint = tint
     }
 
     public var body: some View {
-        GeometryReader { geo in
-            let scale = min(geo.size.width / Self.viewBoxSize.width, geo.size.height / Self.viewBoxSize.height)
-            Canvas { context, _ in
-                context.scaleBy(x: scale, y: scale)
-                draw(in: &context)
-            }
+        Canvas { context, size in
+            let scale = min(size.width, size.height) / Self.viewBox
+            context.translateBy(x: (size.width - Self.viewBox * scale) / 2,
+                                y: (size.height - Self.viewBox * scale) / 2)
+            context.scaleBy(x: scale, y: scale)
+            Self.draw(Self.marks(for: mood), tint: tint, in: &context)
         }
-        .aspectRatio(Self.viewBoxSize.width / Self.viewBoxSize.height, contentMode: .fit)
-        .animation(phaseTransition, value: phase)
+        .aspectRatio(1, contentMode: .fit)
         .accessibilityHidden(true)
     }
 
-    private var phaseTransition: Animation {
-        reduceMotion ? .easeInOut(duration: 0.15) : .spring(duration: 0.35)
-    }
+    /// Every mark is authored in a 100 × 100 box.
+    nonisolated static let viewBox: CGFloat = 100
 
-    /// The SVG's own `viewBox="0 0 140 148"` — every `Path` below is authored in this space.
-    private static let viewBoxSize = CGSize(width: 140, height: 148)
+    /// The cornflower ring Piko wears while listening (#5ab9fc).
+    nonisolated static let glowColor = Color(red: 0x5A / 255.0, green: 0xB9 / 255.0, blue: 0xFC / 255.0)
+    nonisolated static let glowWidth: CGFloat = 7
+    nonisolated static let glowBlur: CGFloat = 5
 
-    private func draw(in context: inout GraphicsContext) {
-        let palette = skin.palette
-        let faceState = phase.pose(beat: reduceMotion ? 0 : beat)
-
-        // Draw order mirrors web/index.html's document order — later elements paint over earlier.
-        if skin == .hero {
-            context.fill(Self.heroCapeLeft, with: .color(palette.spark))
-            context.fill(Self.heroCapeRight, with: .color(palette.spark))
+    /// One thing drawn on the face, already moved into place for its mood.
+    struct Mark {
+        enum Paint { case glow, head, shade, highlight, ink }
+        enum Style: Equatable {
+            case fill
+            case stroke(CGFloat)
         }
 
-        if skin == .cute || skin == .cool {
-            context.stroke(Self.antennaLine, with: .color(palette.bodyStroke),
-                            style: StrokeStyle(lineWidth: 3, lineCap: .round))
-            context.fill(Self.antennaTip, with: .color(palette.spark))
-        }
+        let path: Path
+        let paint: Paint
+        let style: Style
 
-        if skin == .sparkle {
-            context.fill(Self.bowLeft, with: .color(palette.blush))
-            context.fill(Self.bowRight, with: .color(palette.blush))
-            context.fill(Self.bowKnot, with: .color(palette.blush))
-        }
-
-        context.fill(Self.bodyPath, with: .color(palette.bodyFill))
-        context.stroke(Self.bodyPath, with: .color(palette.bodyStroke), lineWidth: 2.5)
-
-        // Same cool-only suppression rule as eyes — CSS combines .pk-blush into the same selector.
-        if skin.showsEyes {
-            var blushContext = context
-            blushContext.opacity = 0.5
-            blushContext.fill(Self.blushLeft, with: .color(palette.blush))
-            blushContext.fill(Self.blushRight, with: .color(palette.blush))
-        }
-
-        if skin == .hero {
-            context.fill(Self.maskPath, with: .color(palette.spark))
-        }
-
-        // A glance moves the eyes, or the cool skin's shades, a few points to one side.
-        var eyeContext = context
-        eyeContext.translateBy(x: faceState.gaze * 5, y: 0)
-
-        if skin.showsEyes {
-            let context = eyeContext
-            switch faceState.eye {
-            case .open:
-                context.fill(Self.eyesOpenLeft, with: .color(palette.onPiko))
-                context.fill(Self.eyesOpenRight, with: .color(palette.onPiko))
-            case .wide:
-                context.fill(Self.eyesWideLeft, with: .color(palette.onPiko))
-                context.fill(Self.eyesWideRight, with: .color(palette.onPiko))
-            case .happy:
-                let happyStyle = StrokeStyle(lineWidth: 3.4, lineCap: .round)
-                context.stroke(Self.eyesHappyLeft, with: .color(palette.onPiko), style: happyStyle)
-                context.stroke(Self.eyesHappyRight, with: .color(palette.onPiko), style: happyStyle)
-            case .closed:
-                let lidStyle = StrokeStyle(lineWidth: 3.4, lineCap: .round)
-                context.stroke(Self.eyesClosedLeft, with: .color(palette.onPiko), style: lidStyle)
-                context.stroke(Self.eyesClosedRight, with: .color(palette.onPiko), style: lidStyle)
+        /// How far the mark can reach, including half a stroke and the glow's blur.
+        var reach: CGRect {
+            switch style {
+            case .fill: return path.boundingRect
+            case .stroke(let width):
+                let spread = width / 2 + (paint == .glow ? PikoFace.glowBlur : 0)
+                return path.boundingRect.insetBy(dx: -spread, dy: -spread)
             }
         }
-
-        if skin == .cool {
-            let context = eyeContext
-            context.fill(Self.shadeLeft, with: .color(palette.onPiko))
-            context.fill(Self.shadeBridge, with: .color(palette.onPiko))
-            var reflectionContext = context
-            reflectionContext.opacity = 0.55
-            reflectionContext.fill(Self.shadeReflection, with: .color(palette.spark))
-        }
-
-        switch faceState.mouth {
-        case .idle:
-            context.fill(Self.mouthIdle, with: .color(palette.onPiko))
-        case .open:
-            context.fill(Self.mouthOpen, with: .color(palette.onPiko))
-        case .think:
-            context.fill(Self.mouthThinkLeft, with: .color(palette.onPiko))
-            context.fill(Self.mouthThinkCenter, with: .color(palette.onPiko))
-            context.fill(Self.mouthThinkRight, with: .color(palette.onPiko))
-        }
-
-        if skin == .sparkle {
-            context.fill(Self.sparkleTipTopRight, with: .color(palette.spark))
-            context.fill(Self.sparkleTipBottomLeft, with: .color(palette.spark))
-        }
     }
 
-    // MARK: - Path data, translated 1:1 from web/index.html's <svg> primitives.
-
-    private static let heroCapeLeft: Path = {
-        var path = Path()
-        path.move(to: CGPoint(x: 34, y: 52))
-        path.addCurve(to: CGPoint(x: 26, y: 132), control1: CGPoint(x: 10, y: 74), control2: CGPoint(x: 12, y: 116))
-        path.addCurve(to: CGPoint(x: 44, y: 84), control1: CGPoint(x: 34, y: 112), control2: CGPoint(x: 40, y: 96))
-        path.closeSubpath()
-        return path
-    }()
-
-    private static let heroCapeRight: Path = {
-        var path = Path()
-        path.move(to: CGPoint(x: 106, y: 52))
-        path.addCurve(to: CGPoint(x: 114, y: 132), control1: CGPoint(x: 130, y: 74), control2: CGPoint(x: 128, y: 116))
-        path.addCurve(to: CGPoint(x: 96, y: 84), control1: CGPoint(x: 106, y: 112), control2: CGPoint(x: 100, y: 96))
-        path.closeSubpath()
-        return path
-    }()
-
-    /// `M70 30 q0 -12 6 -18` — shared by cute (own antenna) and cool (its own duplicate group).
-    private static let antennaLine: Path = {
-        var path = Path()
-        path.move(to: CGPoint(x: 70, y: 30))
-        path.addQuadCurve(to: CGPoint(x: 76, y: 12), control: CGPoint(x: 70, y: 18))
-        return path
-    }()
-
-    private static let antennaTip = Path(ellipseIn: CGRect(x: 77 - 5, y: 10 - 5, width: 10, height: 10))
-
-    private static let bowLeft: Path = {
-        var path = Path()
-        path.move(to: CGPoint(x: 70, y: 30))
-        path.addLine(to: CGPoint(x: 52, y: 18))
-        path.addLine(to: CGPoint(x: 54, y: 36))
-        path.closeSubpath()
-        return path
-    }()
-
-    private static let bowRight: Path = {
-        var path = Path()
-        path.move(to: CGPoint(x: 70, y: 30))
-        path.addLine(to: CGPoint(x: 88, y: 18))
-        path.addLine(to: CGPoint(x: 86, y: 36))
-        path.closeSubpath()
-        return path
-    }()
-
-    private static let bowKnot = Path(ellipseIn: CGRect(x: 70 - 6, y: 29 - 6, width: 12, height: 12))
-
-    private static let bodyPath: Path = {
-        var path = Path()
-        path.move(to: CGPoint(x: 70, y: 30))
-        path.addCurve(to: CGPoint(x: 118, y: 78), control1: CGPoint(x: 104, y: 30), control2: CGPoint(x: 118, y: 52))
-        path.addCurve(to: CGPoint(x: 70, y: 122), control1: CGPoint(x: 118, y: 106), control2: CGPoint(x: 98, y: 122))
-        path.addCurve(to: CGPoint(x: 22, y: 78), control1: CGPoint(x: 42, y: 122), control2: CGPoint(x: 22, y: 106))
-        path.addCurve(to: CGPoint(x: 70, y: 30), control1: CGPoint(x: 22, y: 52), control2: CGPoint(x: 36, y: 30))
-        path.closeSubpath()
-        return path
-    }()
-
-    private static let blushLeft = Path(ellipseIn: CGRect(x: 41 - 9, y: 88 - 6, width: 18, height: 12))
-    private static let blushRight = Path(ellipseIn: CGRect(x: 99 - 9, y: 88 - 6, width: 18, height: 12))
-
-    private static let maskPath: Path = {
-        var path = Path()
-        path.move(to: CGPoint(x: 36, y: 62))
-        path.addLine(to: CGPoint(x: 104, y: 62))
-        path.addLine(to: CGPoint(x: 100, y: 78))
-        path.addLine(to: CGPoint(x: 82, y: 80))
-        path.addLine(to: CGPoint(x: 70, y: 72))
-        path.addLine(to: CGPoint(x: 58, y: 80))
-        path.addLine(to: CGPoint(x: 40, y: 78))
-        path.closeSubpath()
-        return path
-    }()
-
-    private static let eyesOpenLeft = Path(ellipseIn: CGRect(x: 55 - 6, y: 74 - 7.5, width: 12, height: 15))
-    private static let eyesOpenRight = Path(ellipseIn: CGRect(x: 85 - 6, y: 74 - 7.5, width: 12, height: 15))
-    private static let eyesWideLeft = Path(ellipseIn: CGRect(x: 55 - 7.5, y: 73 - 9.5, width: 15, height: 19))
-    private static let eyesWideRight = Path(ellipseIn: CGRect(x: 85 - 7.5, y: 73 - 9.5, width: 15, height: 19))
-
-    /// `M48 77 q7 -10 14 0`
-    private static let eyesHappyLeft: Path = {
-        var path = Path()
-        path.move(to: CGPoint(x: 48, y: 77))
-        path.addQuadCurve(to: CGPoint(x: 62, y: 77), control: CGPoint(x: 55, y: 67))
-        return path
-    }()
-
-    /// `M78 77 q7 -10 14 0`
-    private static let eyesHappyRight: Path = {
-        var path = Path()
-        path.move(to: CGPoint(x: 78, y: 77))
-        path.addQuadCurve(to: CGPoint(x: 92, y: 77), control: CGPoint(x: 85, y: 67))
-        return path
-    }()
-
-    /// A blink: the happy arcs turned over, `M48 74 q7 7 14 0`.
-    private static let eyesClosedLeft: Path = {
-        var path = Path()
-        path.move(to: CGPoint(x: 48, y: 74))
-        path.addQuadCurve(to: CGPoint(x: 62, y: 74), control: CGPoint(x: 55, y: 81))
-        return path
-    }()
-
-    private static let eyesClosedRight: Path = {
-        var path = Path()
-        path.move(to: CGPoint(x: 78, y: 74))
-        path.addQuadCurve(to: CGPoint(x: 92, y: 74), control: CGPoint(x: 85, y: 81))
-        return path
-    }()
-
-    private static let shadeLeft = Path(roundedRect: CGRect(x: 36, y: 64, width: 68, height: 17), cornerRadius: 7)
-    private static let shadeBridge = Path(CGRect(x: 66, y: 68, width: 8, height: 5))
-
-    private static let shadeReflection: Path = {
-        var path = Path()
-        path.move(to: CGPoint(x: 42, y: 68))
-        path.addLine(to: CGPoint(x: 54, y: 68))
-        path.addLine(to: CGPoint(x: 44, y: 78))
-        path.closeSubpath()
-        return path
-    }()
-
-    /// `M62 95 q8 8 16 0 q-8 4 -16 0 Z`
-    private static let mouthIdle: Path = {
-        var path = Path()
-        path.move(to: CGPoint(x: 62, y: 95))
-        path.addQuadCurve(to: CGPoint(x: 78, y: 95), control: CGPoint(x: 70, y: 103))
-        path.addQuadCurve(to: CGPoint(x: 62, y: 95), control: CGPoint(x: 70, y: 99))
-        path.closeSubpath()
-        return path
-    }()
-
-    private static let mouthOpen = Path(ellipseIn: CGRect(x: 70 - 8, y: 97 - 10, width: 16, height: 20))
-
-    private static let mouthThinkLeft = Path(ellipseIn: CGRect(x: 61 - 2.4, y: 97 - 2.4, width: 4.8, height: 4.8))
-    private static let mouthThinkCenter = Path(ellipseIn: CGRect(x: 70 - 2.4, y: 97 - 2.4, width: 4.8, height: 4.8))
-    private static let mouthThinkRight = Path(ellipseIn: CGRect(x: 79 - 2.4, y: 97 - 2.4, width: 4.8, height: 4.8))
-
-    private static let sparkleTipTopRight = starPath(
-        from: CGPoint(x: 113, y: 46),
-        deltas: [(2.6, 6.4), (6.4, 2.6), (-6.4, 2.6), (-2.6, 6.4), (-2.6, -6.4), (-6.4, -2.6), (6.4, -2.6)]
-    )
-
-    private static let sparkleTipBottomLeft = starPath(
-        from: CGPoint(x: 25, y: 100),
-        deltas: [(1.8, 4.4), (4.4, 1.8), (-4.4, 1.8), (-1.8, 4.4), (-1.8, -4.4), (-4.4, -1.8), (4.4, -1.8)]
-    )
-
-    /// Builds a closed path from an origin plus a sequence of relative line deltas — mirrors the
-    /// SVG's own lowercase `l` (relative lineto) sparkle-tip primitives.
-    private static func starPath(from origin: CGPoint, deltas: [(CGFloat, CGFloat)]) -> Path {
-        var path = Path()
-        var current = origin
-        path.move(to: current)
-        for (dx, dy) in deltas {
-            current = CGPoint(x: current.x + dx, y: current.y + dy)
-            path.addLine(to: current)
+    /// The face for one mood, in draw order: glow, head, shade, highlight, smile, eyes.
+    nonisolated static func marks(for mood: PikoMood) -> [Mark] {
+        let lift: CGFloat = mood == .done ? -2 : (mood == .sleepy ? 2 : 0)
+        var place = CGAffineTransform.identity
+        if mood == .thinking {
+            place = CGAffineTransform(translationX: -50, y: -50)
+                .concatenating(CGAffineTransform(rotationAngle: -6 * .pi / 180))
+                .concatenating(CGAffineTransform(translationX: 50, y: 50))
         }
-        path.closeSubpath()
-        return path
+        place = place.concatenating(CGAffineTransform(translationX: 0, y: lift))
+
+        func placed(_ path: Path) -> Path { path.applying(place) }
+
+        let head = placed(Path(ellipseIn: CGRect(x: 8, y: 20, width: 84, height: 64)))
+        var marks: [Mark] = []
+        if mood == .listening {
+            marks.append(Mark(path: head, paint: .glow, style: .stroke(glowWidth)))
+        }
+        marks.append(Mark(path: head, paint: .head, style: .fill))
+        // Clipped to the head, so they can never reach past it.
+        let shade = placed(Path(ellipseIn: CGRect(x: 0, y: 66, width: 100, height: 40)))
+        marks.append(Mark(path: shade.intersection(head), paint: .shade, style: .fill))
+        let highlight = placed(Path(ellipseIn: CGRect(x: 22, y: 26, width: 22, height: 10)))
+        marks.append(Mark(path: highlight.intersection(head), paint: .highlight, style: .fill))
+
+        let eyeY: CGFloat = 50, gap: CGFloat = 18
+        // The smile first, so the eyes sit on top of it. Sleepy has none.
+        if mood != .sleepy {
+            var smile = Path()
+            smile.move(to: CGPoint(x: 50 - gap, y: eyeY))
+            smile.addQuadCurve(to: CGPoint(x: 50 + gap, y: eyeY),
+                               control: CGPoint(x: 50, y: eyeY + (mood == .done ? 12 : 8)))
+            marks.append(Mark(path: placed(smile), paint: .ink, style: .stroke(3)))
+        }
+        for side: CGFloat in [-1, 1] {
+            let eyeX = 50 + side * gap
+            switch mood {
+            case .sleepy, .blink:
+                var line = Path()
+                line.move(to: CGPoint(x: eyeX - 6, y: eyeY))
+                line.addLine(to: CGPoint(x: eyeX + 6, y: eyeY))
+                marks.append(Mark(path: placed(line), paint: .ink, style: .stroke(4)))
+            case .done:
+                var arc = Path()
+                arc.addArc(center: CGPoint(x: eyeX, y: eyeY + 2.5), radius: 6,
+                           startAngle: .degrees(200), endAngle: .degrees(340), clockwise: false)
+                marks.append(Mark(path: placed(arc), paint: .ink, style: .stroke(4)))
+            case .rest, .listening, .thinking:
+                let height: CGFloat = mood == .listening ? 15 : 13
+                let glance: CGFloat = mood == .thinking ? -2 : 0
+                let eye = Path(ellipseIn: CGRect(x: eyeX - 6 + glance, y: eyeY - height / 2,
+                                                 width: 12, height: height))
+                marks.append(Mark(path: placed(eye), paint: .ink, style: .fill))
+            }
+        }
+        return marks
+    }
+
+    static func draw(_ marks: [Mark], tint: PikoTint, in context: inout GraphicsContext) {
+        for mark in marks {
+            let shading: GraphicsContext.Shading = switch mark.paint {
+            case .glow: .color(glowColor.opacity(0.9))
+            case .head: .color(tint.faceFill)
+            case .shade: .color(tint.shade.opacity(0.6))
+            case .highlight: .color(.white.opacity(0.6))
+            case .ink: .color(tint.ink)
+            }
+            switch (mark.paint, mark.style) {
+            case (.glow, .stroke(let width)):
+                context.drawLayer { layer in
+                    layer.addFilter(.blur(radius: glowBlur))
+                    layer.stroke(mark.path, with: shading, lineWidth: width)
+                }
+            case (_, .fill):
+                context.fill(mark.path, with: shading)
+            case (_, .stroke(let width)):
+                context.stroke(mark.path, with: shading, style: StrokeStyle(lineWidth: width, lineCap: .round))
+            }
+        }
     }
 }
 
-/// The five fill/stroke colors the SVG's CSS custom properties resolve to, per skin.
-public struct PikoPalette {
-    public let bodyFill: Color
-    public let bodyStroke: Color
-    public let blush: Color
-    public let spark: Color
-    public let onPiko: Color
-}
-
-extension Skin {
-    /// Exact hex values from `web/index.html`'s per-skin CSS custom properties — do not approximate.
-    var palette: PikoPalette {
+extension PikoTint {
+    /// Piko's face colour: also the swatch where the user picks it.
+    public var faceFill: Color {
         switch self {
-        case .cute:
-            PikoPalette(bodyFill: Color(red: 0xFF / 255.0, green: 0xCF / 255.0, blue: 0x5C / 255.0),
-                        bodyStroke: Color(red: 0xF0 / 255.0, green: 0xAE / 255.0, blue: 0x33 / 255.0),
-                        blush: Color(red: 0xFF / 255.0, green: 0x8D / 255.0, blue: 0x6B / 255.0),
-                        spark: Color(red: 0x7C / 255.0, green: 0xCB / 255.0, blue: 0xE2 / 255.0),
-                        onPiko: Color(red: 0x2A / 255.0, green: 0x1F / 255.0, blue: 0x00 / 255.0))
-        case .cool:
-            PikoPalette(bodyFill: Color(red: 0x6B / 255.0, green: 0x8C / 255.0, blue: 0xFF / 255.0),
-                        bodyStroke: Color(red: 0x3D / 255.0, green: 0x5F / 255.0, blue: 0xE0 / 255.0),
-                        blush: Color(red: 0x22 / 255.0, green: 0xD3 / 255.0, blue: 0xEE / 255.0),
-                        spark: Color(red: 0x22 / 255.0, green: 0xD3 / 255.0, blue: 0xEE / 255.0),
-                        onPiko: Color(red: 0x08 / 255.0, green: 0x12 / 255.0, blue: 0x2E / 255.0))
-        case .hero:
-            PikoPalette(bodyFill: Color(red: 0xF5 / 255.0, green: 0xC5 / 255.0, blue: 0x42 / 255.0),
-                        bodyStroke: Color(red: 0xC9 / 255.0, green: 0x92 / 255.0, blue: 0x2A / 255.0),
-                        blush: Color(red: 0xE4 / 255.0, green: 0x52 / 255.0, blue: 0x3E / 255.0),
-                        spark: Color(red: 0x5B / 255.0, green: 0x4B / 255.0, blue: 0xD6 / 255.0),
-                        onPiko: Color(red: 0x2A / 255.0, green: 0x1C / 255.0, blue: 0x00 / 255.0))
-        case .sparkle:
-            PikoPalette(bodyFill: Color(red: 0xFF / 255.0, green: 0xB4 / 255.0, blue: 0xD4 / 255.0),
-                        bodyStroke: Color(red: 0xF1 / 255.0, green: 0x77 / 255.0, blue: 0xAC / 255.0),
-                        blush: Color(red: 0xFF / 255.0, green: 0x6F / 255.0, blue: 0xA8 / 255.0),
-                        spark: Color(red: 0xC6 / 255.0, green: 0xA6 / 255.0, blue: 0xFF / 255.0),
-                        onPiko: Color(red: 0x3A / 255.0, green: 0x0A / 255.0, blue: 0x22 / 255.0))
+        case .white:        Color(red: 0.98, green: 0.98, blue: 0.99)
+        case .babyPink:     Color(red: 1.0, green: 0.82, blue: 0.87)
+        case .butterYellow: Color(red: 1.0, green: 0.91, blue: 0.58)
+        case .coolIndigo:   Color(red: 0.42, green: 0.48, blue: 0.86)
         }
     }
 
-    /// The one hard rule from `web/index.html`: `[data-skin="cool"]` hides all eye groups and blush.
-    var showsEyes: Bool {
-        self != .cool
-    }
-}
-
-/// The SVG's three `eyes-*` groups.
-public enum PikoEyeState: Equatable, Sendable {
-    case open, wide, happy, closed
-}
-
-/// The SVG's three `m-*` mouth groups.
-public enum PikoMouthState: Equatable, Sendable {
-    case idle, open, think
-}
-
-extension SessionPhase {
-    /// A new but visually-consistent combination for `.armed`, built only from the SVG's existing
-    /// eye/mouth primitives — see 08-03-PLAN.md's mapping table for the full rationale.
-    var faceState: (eye: PikoEyeState, mouth: PikoMouthState) {
+    /// The soft shadow along the bottom of the head.
+    var shade: Color {
         switch self {
-        case .idle:      (.open, .idle)
-        case .armed:     (.wide, .idle)
-        case .capturing: (.wide, .open)
-        case .tidying:   (.open, .think)
-        }
-    }
-}
-
-/// One frame of the character: eyes, mouth, and where Piko is looking (-1 left, 0 ahead, 1 right).
-public struct PikoPose: Equatable, Sendable {
-    public var eye: PikoEyeState
-    public var mouth: PikoMouthState
-    public var gaze: CGFloat
-
-    public init(_ eye: PikoEyeState, _ mouth: PikoMouthState, gaze: CGFloat = 0) {
-        self.eye = eye
-        self.mouth = mouth
-        self.gaze = gaze
-    }
-}
-
-extension SessionPhase {
-    /// Piko's little life in the Dynamic Island: a loop of frames per phase. Beat 0 is always the
-    /// phase's resting face, so the app's own screens (which never pass a beat) look unchanged.
-    var poses: [PikoPose] {
-        let rest = PikoPose(faceState.eye, faceState.mouth)
-        switch self {
-        case .idle:
-            return [rest]
-        case .armed:
-            // Waiting: looks about, blinks, now and then smiles at you.
-            return [rest, PikoPose(.closed, .idle), rest,
-                    PikoPose(.wide, .idle, gaze: -1), PikoPose(.wide, .idle, gaze: -1), rest,
-                    PikoPose(.wide, .idle, gaze: 1), PikoPose(.happy, .idle)]
-        case .capturing:
-            // Listening: an attentive "ooh", a nod, a happy squint.
-            return [rest, PikoPose(.wide, .idle), rest, PikoPose(.happy, .open)]
-        case .tidying:
-            // Thinking: eyes drift side to side and close for a moment.
-            return [rest, PikoPose(.open, .think, gaze: -1), PikoPose(.closed, .think),
-                    PikoPose(.open, .think, gaze: 1)]
+        case .white:        Color(red: 0.86, green: 0.87, blue: 0.90)
+        case .babyPink:     Color(red: 0.96, green: 0.69, blue: 0.77)
+        case .butterYellow: Color(red: 0.96, green: 0.80, blue: 0.40)
+        case .coolIndigo:   Color(red: 0.33, green: 0.38, blue: 0.76)
         }
     }
 
-    public func pose(beat: Int) -> PikoPose {
-        let loop = poses
-        return loop[((beat % loop.count) + loop.count) % loop.count]
+    /// Eyes and smile: near-black, white on indigo.
+    var ink: Color {
+        self == .coolIndigo ? .white : Color(red: 0.08, green: 0.08, blue: 0.10)
+    }
+}
+
+private struct PikoTintKey: EnvironmentKey {
+    static let defaultValue = PikoTint.white
+}
+
+extension EnvironmentValues {
+    /// The colour the user picked for Piko's face. Set once at the root of the app.
+    public var pikoTint: PikoTint {
+        get { self[PikoTintKey.self] }
+        set { self[PikoTintKey.self] = newValue }
     }
 }

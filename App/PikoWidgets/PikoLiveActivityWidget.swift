@@ -7,24 +7,26 @@ import PikoUI
 /// Piko lives in the Dynamic Island for the whole session: the character is the activity.
 /// Every presentation leads with Piko's face; words are kept to one short line Piko says.
 ///
-/// A Live Activity ignores SwiftUI animation modifiers. Piko moves because the app steps
-/// `ContentState.beat` (blink, glance, smile) and the system cross-fades between frames.
+/// A Live Activity ignores SwiftUI animation modifiers. Piko blinks because the app steps
+/// `ContentState.beat` and the system cross-fades between faces. The face's colour is the
+/// user's `PikoTint`, fixed when the activity starts.
 struct PikoLiveActivityWidget: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: PikoAttributes.self) { context in
             // Required by ActivityKit on every device; kept to Piko and one line.
-            LockScreenView(state: context.state, skin: context.attributes.skin)
+            LockScreenView(state: context.state, skin: context.attributes.skin, tint: context.attributes.tint)
                 .activityBackgroundTint(context.attributes.skin.theme(for: .dark).ground)
                 .activitySystemActionForegroundColor(.white)
                 .widgetURL(context.state.confirmURL)
         } dynamicIsland: { context in
             let state = context.state
             let skin = context.attributes.skin
+            let tint = context.attributes.tint
 
             return DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
-                    TalkablePiko(state: state, skin: skin)
-                        .frame(width: 58, height: 61)
+                    TalkablePiko(state: state, tint: tint)
+                        .frame(width: 58, height: 58)
                         .padding(.leading, 4)
                 }
                 DynamicIslandExpandedRegion(.trailing) {
@@ -48,8 +50,8 @@ struct PikoLiveActivityWidget: Widget {
                     .padding(.leading, 8)
                 }
             } compactLeading: {
-                IslandPiko(state: state, skin: skin)
-                    .frame(width: 26, height: 27)
+                IslandPiko(state: state, tint: tint)
+                    .frame(width: 26, height: 26)
                     .accessibilityLabel("Piko, \(state.spokenStatus)")
             } compactTrailing: {
                 if let assistant = state.assistant {
@@ -62,8 +64,8 @@ struct PikoLiveActivityWidget: Widget {
                     TurnDot(kind: assistant.kind, skin: skin)
                         .accessibilityLabel("Piko, \(state.spokenStatus)")
                 } else {
-                    IslandPiko(state: state, skin: skin)
-                        .frame(width: 22, height: 23)
+                    IslandPiko(state: state, tint: tint)
+                        .frame(width: 22, height: 22)
                         .accessibilityLabel("Piko, \(state.spokenStatus)")
                 }
             }
@@ -73,15 +75,16 @@ struct PikoLiveActivityWidget: Widget {
     }
 }
 
-/// Piko on the current frame. A new identity per beat lets the system cross-fade the blink.
+/// Piko's face for the current beat. A new identity per mood lets the system cross-fade a blink.
 private struct IslandPiko: View {
     let state: PikoAttributes.ContentState
-    let skin: Skin
+    let tint: PikoTint
 
     var body: some View {
+        let mood = PikoMood.island(phase: state.phase, assistant: state.assistant?.kind, beat: state.beat)
         ZStack {
-            PikoFace(phase: state.facePhase, skin: skin, beat: state.beat)
-                .id(state.beat)
+            PikoFace(mood: mood, tint: tint)
+                .id(mood)
                 .transition(.opacity)
         }
     }
@@ -90,19 +93,19 @@ private struct IslandPiko: View {
 /// While Piko waits, tapping the character starts listening.
 private struct TalkablePiko: View {
     let state: PikoAttributes.ContentState
-    let skin: Skin
+    let tint: PikoTint
 
     var body: some View {
         if state.phase == .armed, state.assistant == nil {
             Button(intent: StartDictationIntent()) {
-                IslandPiko(state: state, skin: skin)
+                IslandPiko(state: state, tint: tint)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Talk to Piko")
             .accessibilityHint("Opens Piko and starts listening.")
         } else {
-            IslandPiko(state: state, skin: skin)
+            IslandPiko(state: state, tint: tint)
                 .accessibilityHidden(true)
         }
     }
@@ -184,11 +187,12 @@ private extension AssistantIslandStatus.Kind {
 private struct LockScreenView: View {
     let state: PikoAttributes.ContentState
     let skin: Skin
+    let tint: PikoTint
 
     var body: some View {
         HStack(spacing: 14) {
-            IslandPiko(state: state, skin: skin)
-                .frame(width: 48, height: 50)
+            IslandPiko(state: state, tint: tint)
+                .frame(width: 48, height: 48)
             VStack(alignment: .leading, spacing: 4) {
                 Text(state.pikoLine)
                     .font(.headline)
@@ -231,9 +235,6 @@ private extension PikoAttributes.ContentState {
     var pikoLine: String { assistant?.label ?? phase.pikoLine }
 
     var spokenStatus: String { assistant?.kind.spokenStatus ?? phase.spokenStatus }
-
-    /// Thinking wears Piko's thinking face; every other turn state the calm waiting face.
-    var facePhase: SessionPhase { assistant?.kind.facePhase ?? phase }
 
     /// Set only while Piko waits for a yes, so a tap anywhere opens Piko to confirm.
     var confirmURL: URL? {

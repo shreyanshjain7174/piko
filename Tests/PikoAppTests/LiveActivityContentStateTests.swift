@@ -29,6 +29,17 @@ struct LiveActivityContentStateTests {
         #expect(state.assistant == nil)
     }
 
+    @Test("An activity started before the face colour existed reads as white")
+    func oldAttributesDecodeWhite() throws {
+        let old = try JSONDecoder().decode(PikoAttributes.self, from: Data(#"{"skin":"hero"}"#.utf8))
+        #expect(old.skin == .hero)
+        #expect(old.tint == .white)
+        let picked = PikoAttributes(skin: .cool, tint: .babyPink)
+        let back = try JSONDecoder().decode(PikoAttributes.self, from: JSONEncoder().encode(picked))
+        #expect(back.skin == .cool)
+        #expect(back.tint == .babyPink)
+    }
+
     @Test("Assistant status round-trips and the payload stays far under 4 KB")
     func roundTripStaysSmall() throws {
         let state = PikoAttributes.ContentState(

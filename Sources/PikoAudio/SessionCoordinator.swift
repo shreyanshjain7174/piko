@@ -174,7 +174,7 @@ public final class SessionCoordinator: ArmedSession {
         }
     }
 
-    /// Phase and heartbeat are coordinator-owned. Profile and skin are user-owned
+    /// Phase and heartbeat are coordinator-owned. Profile, skin and tint are user-owned
     /// and must survive arm / heartbeat / disarm publications.
     private func writeChannelState(phase: SessionPhase, heartbeat: Date = .now) {
         let existing = channel.readState()
@@ -182,7 +182,8 @@ public final class SessionCoordinator: ArmedSession {
             phase: phase,
             heartbeat: heartbeat,
             skin: existing?.skin ?? .cute,
-            profile: existing?.profile ?? .message
+            profile: existing?.profile ?? .message,
+            tint: existing?.tint ?? .white
         ))
     }
 

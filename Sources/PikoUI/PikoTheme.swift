@@ -102,6 +102,47 @@ extension Skin {
     }
 }
 
+/// The five fill/stroke colors the SVG's CSS custom properties resolve to, per skin.
+public struct PikoPalette {
+    public let bodyFill: Color
+    public let bodyStroke: Color
+    public let blush: Color
+    public let spark: Color
+    public let onPiko: Color
+}
+
+extension Skin {
+    /// Exact hex values from `web/index.html`'s per-skin CSS custom properties — do not approximate.
+    var palette: PikoPalette {
+        switch self {
+        case .cute:
+            PikoPalette(bodyFill: Color(red: 0xFF / 255.0, green: 0xCF / 255.0, blue: 0x5C / 255.0),
+                        bodyStroke: Color(red: 0xF0 / 255.0, green: 0xAE / 255.0, blue: 0x33 / 255.0),
+                        blush: Color(red: 0xFF / 255.0, green: 0x8D / 255.0, blue: 0x6B / 255.0),
+                        spark: Color(red: 0x7C / 255.0, green: 0xCB / 255.0, blue: 0xE2 / 255.0),
+                        onPiko: Color(red: 0x2A / 255.0, green: 0x1F / 255.0, blue: 0x00 / 255.0))
+        case .cool:
+            PikoPalette(bodyFill: Color(red: 0x6B / 255.0, green: 0x8C / 255.0, blue: 0xFF / 255.0),
+                        bodyStroke: Color(red: 0x3D / 255.0, green: 0x5F / 255.0, blue: 0xE0 / 255.0),
+                        blush: Color(red: 0x22 / 255.0, green: 0xD3 / 255.0, blue: 0xEE / 255.0),
+                        spark: Color(red: 0x22 / 255.0, green: 0xD3 / 255.0, blue: 0xEE / 255.0),
+                        onPiko: Color(red: 0x08 / 255.0, green: 0x12 / 255.0, blue: 0x2E / 255.0))
+        case .hero:
+            PikoPalette(bodyFill: Color(red: 0xF5 / 255.0, green: 0xC5 / 255.0, blue: 0x42 / 255.0),
+                        bodyStroke: Color(red: 0xC9 / 255.0, green: 0x92 / 255.0, blue: 0x2A / 255.0),
+                        blush: Color(red: 0xE4 / 255.0, green: 0x52 / 255.0, blue: 0x3E / 255.0),
+                        spark: Color(red: 0x5B / 255.0, green: 0x4B / 255.0, blue: 0xD6 / 255.0),
+                        onPiko: Color(red: 0x2A / 255.0, green: 0x1C / 255.0, blue: 0x00 / 255.0))
+        case .sparkle:
+            PikoPalette(bodyFill: Color(red: 0xFF / 255.0, green: 0xB4 / 255.0, blue: 0xD4 / 255.0),
+                        bodyStroke: Color(red: 0xF1 / 255.0, green: 0x77 / 255.0, blue: 0xAC / 255.0),
+                        blush: Color(red: 0xFF / 255.0, green: 0x6F / 255.0, blue: 0xA8 / 255.0),
+                        spark: Color(red: 0xC6 / 255.0, green: 0xA6 / 255.0, blue: 0xFF / 255.0),
+                        onPiko: Color(red: 0x3A / 255.0, green: 0x0A / 255.0, blue: 0x22 / 255.0))
+        }
+    }
+}
+
 /// sRGB components, mixed the way CSS `color-mix(in srgb, …)` does.
 struct RGB: Equatable, Sendable {
     let r: Double, g: Double, b: Double
@@ -191,6 +232,7 @@ public struct PikoEmptyState: View {
     let title: String
     let message: String
     @Environment(\.pikoTheme) private var theme
+    @Environment(\.pikoTint) private var tint
 
     public init(_ title: String, message: String) {
         self.title = title
@@ -199,8 +241,8 @@ public struct PikoEmptyState: View {
 
     public var body: some View {
         VStack(spacing: 14) {
-            PikoFace(phase: .idle, skin: theme.skin)
-                .frame(width: 96, height: 102)
+            PikoFace(mood: .rest, tint: tint)
+                .frame(width: 96, height: 96)
             Text(title)
                 .font(.title2.weight(.semibold))
                 .foregroundStyle(theme.ink)

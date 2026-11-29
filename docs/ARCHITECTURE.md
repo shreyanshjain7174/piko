@@ -122,11 +122,14 @@ The nonthrowing compatibility operations retain best-effort behavior and print s
 
 ### Quiet-sidekick companion
 
-The native 3D character lives in `App/Piko/Pet`, using RealityKit's virtual `nonAR` mode.
-It starts no camera or microphone session. `PikoUI` and the keyboard do not import RealityKit.
-Pure finite motion in `PikoKit/PikoPetMotion.swift` maps actual listening, thinking, speaking
-and completion state to the pet. Reduce Motion freezes idle motion. Home passes scroll,
-scene and presentation visibility; the renderer tears down its view and update tasks when inactive.
+Piko is one minimal face, `PikoUI/PikoFace.swift`: a round head and two oval eyes joined by a
+smile curve, drawn in a plain `Canvas` with no image assets. The user picks its colour in
+Settings › Piko colour (`PikoTint`, white by default). It is saved in the shared state beside the
+skin, and a new Live Activity takes it as an attribute. Mood changes only the expression.
+`PikoKit/PikoMood.swift` maps the real state to a mood: the Island and Lock Screen from the
+session phase, assistant turn and beat; Home from listening, thinking, speaking and done.
+On Home, a `TimelineView` breathes and blinks the face; it pauses when Home is off screen or
+Reduce Motion is on. A tap pats Piko (`PikoPatState`). The keyboard draws no character.
 
 Voice and typed requests share the existing `Conversation` and `ToolHarness`. Typed input is
 recorded as user text without re-dictating or rewriting it. A typed clarification never starts
