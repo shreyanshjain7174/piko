@@ -76,12 +76,15 @@ struct PikoLiveActivityWidget: Widget {
 }
 
 /// Piko's face for the current beat. A new identity per mood lets the system cross-fade a blink.
+/// Reduce Motion holds the resting face: no blink.
 private struct IslandPiko: View {
     let state: PikoAttributes.ContentState
     let tint: PikoTint
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        let mood = PikoMood.island(phase: state.phase, assistant: state.assistant?.kind, beat: state.beat)
+        let mood = PikoMood.island(phase: state.phase, assistant: state.assistant?.kind,
+                                   beat: state.beat, reduceMotion: reduceMotion)
         ZStack {
             PikoFace(mood: mood, tint: tint)
                 .id(mood)

@@ -24,10 +24,13 @@ public enum PikoMood: String, Sendable, CaseIterable, Hashable {
     public static let waitingLoop: [PikoMood] = [.rest, .rest, .blink, .rest]
 
     /// Piko in the Dynamic Island and on the Lock Screen. An assistant turn wins over the session
-    /// phase; while waiting, `beat` steps through `waitingLoop`.
+    /// phase; while waiting, `beat` steps through `waitingLoop`. With Reduce Motion Piko holds
+    /// beat 0, the resting face, and never blinks.
     public static func island(phase: SessionPhase,
                               assistant: AssistantIslandStatus.Kind?,
-                              beat: Int) -> PikoMood {
+                              beat: Int,
+                              reduceMotion: Bool = false) -> PikoMood {
+        let beat = reduceMotion ? 0 : beat
         if let assistant {
             switch assistant {
             case .thinking:     return .thinking

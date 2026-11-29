@@ -10,14 +10,18 @@ import SwiftUI
 @Observable
 final class PikoPatState {
     static let defaultPatLength: Duration = .milliseconds(1_400)
+    /// Waits out a pat. Injected so tests can end a pat on cue rather than by wall clock.
+    typealias Sleep = @Sendable (Duration) async throws -> Void
 
     private(set) var activity: PikoPetActivity = .idle
     private(set) var isActive = false
     private(set) var reduceMotion = false
     private(set) var isPatted = false
     @ObservationIgnored let patLength: Duration
+    @ObservationIgnored private let sleep: Sleep
     @ObservationIgnored private var onPat: (@MainActor () -> Void)?
-    @ObservationIgnored private var resetTask: Task<Void, Never>?
+    /// The pending end of the current pat, if any. Internal so tests can await it.
+    @ObservationIgnored private(set) var resetTask: Task<Void, Never>?
     @ObservationIgnored private var disposed = false
 
     #if DEBUG
@@ -25,8 +29,10 @@ final class PikoPatState {
     private(set) static weak var onScreen: PikoPatState?
     #endif
 
-    init(patLength: Duration = PikoPatState.defaultPatLength) {
+    init(patLength: Duration = PikoPatState.defaultPatLength,
+         sleep: @escaping Sleep = { try await Task.sleep(for: $0) }) {
         self.patLength = patLength
+        self.sleep = sleep
     }
 
     func configure(activity: PikoPetActivity, isActive: Bool, reduceMotion: Bool,
@@ -53,12 +59,15 @@ final class PikoPatState {
         isPatted = true
         resetTask?.cancel()
         let length = patLength
+        let sleep = sleep
         resetTask = Task { @MainActor [weak self] in
             do {
-                try await Task.sleep(for: length)
+                try await sleep(length)
             } catch {
                 return
             }
+            // A pat cleared by leaving Home, or replaced by a newer pat, must not end the next one.
+            guard !Task.isCancelled else { return }
             self?.clearPat()
         }
         onPat?()
@@ -79,6 +88,10 @@ final class PikoPatState {
     func mood(blinking: Bool) -> PikoMood {
         PikoMood.home(activity, patted: isPatted, blinking: blinking && isAnimating)
     }
+
+    /// Whether a tap or VoiceOver can pat Piko now. Drives the button's enabled state, so VoiceOver
+    /// reads Piko as dimmed and its double-tap fails while Home is off screen.
+    var canPat: Bool { isActive }
 
     /// Breathing and blinking run only while Home shows Piko and Reduce Motion is off.
     var isAnimating: Bool { isActive && !reduceMotion }
@@ -102,6 +115,10 @@ final class PikoPatState {
 
 /// Piko on Home: the face in the user's colour, breathing gently and blinking every few seconds.
 /// Tap to pat. With Reduce Motion, or while Home is off screen, Piko holds still.
+///
+/// A real `Button` carries the pat so its accessibility follows `.disabled`: while inactive the
+/// element is "dimmed" (not enabled) and VoiceOver's default action fails rather than silently
+/// succeeding, as the old UIKit surface's `accessibilityActivate()` returning false did.
 struct CompanionFace: View {
     let activity: PikoPetActivity
     let tint: PikoTint
@@ -117,19 +134,21 @@ struct CompanionFace: View {
     }
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !pat.isAnimating)) { timeline in
-            let time = timeline.date.timeIntervalSinceReferenceDate
-            PikoFace(mood: pat.mood(blinking: PikoFaceRhythm.isBlinking(at: time)), tint: tint)
-                .scaleEffect(pat.isAnimating ? PikoFaceRhythm.breathScale(at: time) : 1)
+        Button {
+            pat.pat()
+        } label: {
+            TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !pat.isAnimating)) { timeline in
+                let time = timeline.date.timeIntervalSinceReferenceDate
+                PikoFace(mood: pat.mood(blinking: PikoFaceRhythm.isBlinking(at: time)), tint: tint)
+                    .scaleEffect(pat.isAnimating ? PikoFaceRhythm.breathScale(at: time) : 1)
+            }
+            .contentShape(Rectangle())
         }
-        .contentShape(Rectangle())
-        .onTapGesture { pat.pat() }
-        .accessibilityElement()
+        .buttonStyle(FaceButtonStyle())
+        .disabled(!pat.canPat)
         .accessibilityLabel("Piko")
         .accessibilityValue(pat.accessibilityValue)
         .accessibilityHint("Double-tap to pat Piko.")
-        .accessibilityAddTraits(.isButton)
-        .accessibilityAction { pat.pat() }
         .onAppear { configure(isActive: isActive) }
         .onChange(of: Inputs(activity: activity, isActive: isActive, reduceMotion: reduceMotion)) { _, inputs in
             configure(isActive: inputs.isActive)
@@ -139,5 +158,12 @@ struct CompanionFace: View {
 
     private func configure(isActive: Bool) {
         pat.configure(activity: activity, isActive: isActive, reduceMotion: reduceMotion, onPat: onPat)
+    }
+}
+
+/// The face is its own feedback: no pressed or disabled dimming.
+private struct FaceButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
     }
 }

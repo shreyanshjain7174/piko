@@ -12,6 +12,17 @@ struct PikoMoodTests {
         #expect(PikoMood.island(phase: phase, assistant: nil, beat: .max) == PikoMood.waitingLoop[Int.max % 4])
     }
 
+    @Test("Reduce Motion holds the resting face in the Island: no blink on any beat",
+          arguments: [SessionPhase.idle, .armed])
+    func reduceMotionNeverBlinks(phase: SessionPhase) {
+        for beat in -8..<16 {
+            #expect(PikoMood.island(phase: phase, assistant: nil, beat: beat, reduceMotion: true) == .rest)
+        }
+        #expect(PikoMood.island(phase: phase, assistant: nil, beat: 2, reduceMotion: false) == .blink)
+        #expect(PikoMood.island(phase: .capturing, assistant: nil, beat: 2, reduceMotion: true) == .listening)
+        #expect(PikoMood.island(phase: phase, assistant: .done, beat: 2, reduceMotion: true) == .done)
+    }
+
     @Test("Capturing listens and tidying thinks, on every beat")
     func sessionPhases() {
         for beat in 0..<6 {

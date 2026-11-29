@@ -14,6 +14,32 @@ private struct NoteDecider: AssistantDeciding {
 }
 #endif
 
+/// Hands out a pat's wait and ends it only when the test releases it.
+@MainActor
+private final class PatGate {
+    private var waiters: [CheckedContinuation<Void, Never>?] = []
+
+    nonisolated func wait() async {
+        await enqueue()
+    }
+
+    private func enqueue() async {
+        await withCheckedContinuation { waiters.append($0) }
+    }
+
+    func waitForWaiters(_ count: Int) async throws {
+        for _ in 0..<1_000 where waiters.count < count {
+            await Task.yield()
+        }
+        try #require(waiters.count >= count)
+    }
+
+    func release(_ index: Int) {
+        waiters[index]?.resume()
+        waiters[index] = nil
+    }
+}
+
 @Suite("Native companion interactions", .serialized)
 @MainActor
 struct PikoCompanionInteractionTests {
@@ -37,7 +63,8 @@ struct PikoCompanionInteractionTests {
         #expect(pat.mood(blinking: true) == .done)
         let clock = ContinuousClock()
         let start = clock.now
-        for _ in 0..<30 where pat.accessibilityValue != "Quietly here" {
+        // Generous: only the lower bound below is about timing; a slow simulator just waits longer.
+        for _ in 0..<100 where pat.accessibilityValue != "Quietly here" {
             try await Task.sleep(for: .milliseconds(100))
         }
         #expect(pat.accessibilityValue == "Quietly here")
@@ -102,22 +129,60 @@ struct PikoCompanionInteractionTests {
 
     @Test("A pat cleared by leaving Home cannot end a later pat early")
     func clearedPatTimerIsCancelled() async throws {
-        let pat = PikoPatState(patLength: .milliseconds(600))
+        // Each pat's wait ends only when the test says so: no wall-clock margins.
+        let gate = PatGate()
+        let pat = PikoPatState(sleep: { _ in await gate.wait() })
         defer { pat.shutdown() }
         pat.configure(activity: .idle, isActive: true, reduceMotion: false, onPat: {})
         #expect(pat.pat())
-        try await Task.sleep(for: .milliseconds(300))
+        let first = try #require(pat.resetTask)
         pat.configure(activity: .idle, isActive: false, reduceMotion: false, onPat: {})
         pat.configure(activity: .idle, isActive: true, reduceMotion: false, onPat: {})
         #expect(pat.accessibilityValue == "Quietly here")
         #expect(pat.pat())
-        // The first pat's timer would have fired at 600 ms; the second pat runs to about 900 ms.
-        try await Task.sleep(for: .milliseconds(450))
-        #expect(pat.accessibilityValue == "Enjoying a pat")
-        for _ in 0..<20 where pat.accessibilityValue != "Quietly here" {
-            try await Task.sleep(for: .milliseconds(100))
-        }
+        let second = try #require(pat.resetTask)
+        try await gate.waitForWaiters(2)
+
+        gate.release(0)
+        await first.value
+        #expect(pat.accessibilityValue == "Enjoying a pat", "the cleared pat's wait ending changes nothing")
+
+        gate.release(1)
+        await second.value
         #expect(pat.accessibilityValue == "Quietly here")
+    }
+
+    @Test("A newer pat restarts the wait; the older wait ending changes nothing")
+    func repeatPatRestartsTheWait() async throws {
+        let gate = PatGate()
+        let pat = PikoPatState(sleep: { _ in await gate.wait() })
+        defer { pat.shutdown() }
+        pat.configure(activity: .idle, isActive: true, reduceMotion: false, onPat: {})
+        #expect(pat.pat())
+        let first = try #require(pat.resetTask)
+        #expect(pat.pat())
+        let second = try #require(pat.resetTask)
+        try await gate.waitForWaiters(2)
+        gate.release(0)
+        await first.value
+        #expect(pat.accessibilityValue == "Enjoying a pat")
+        gate.release(1)
+        await second.value
+        #expect(pat.accessibilityValue == "Quietly here")
+    }
+
+    @Test("While inactive Piko's button is disabled, so VoiceOver's double-tap fails")
+    func inactiveFaceIsNotPattable() async throws {
+        let pat = makePat()
+        defer { pat.shutdown() }
+        #expect(pat.canPat)
+        pat.configure(activity: .idle, isActive: false, reduceMotion: false, onPat: {})
+        #expect(!pat.canPat)
+        #expect(!pat.pat())
+        pat.configure(activity: .idle, isActive: true, reduceMotion: false, onPat: {})
+        #expect(pat.canPat)
+        pat.shutdown()
+        #expect(!pat.canPat)
     }
 
     #if targetEnvironment(simulator)
