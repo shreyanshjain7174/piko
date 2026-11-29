@@ -216,6 +216,28 @@ struct PikoAppIntentsTests {
         #expect(queued == ["run my Focus shortcut"])
     }
 
+    @Test("Off screen, a parser act that overrode a model reply confirms even for a granted tool")
+    func parserOverrideConfirmsFromSiri() async throws {
+        let path = intentFixturePath()
+        defer { removeIntentFixture(path) }
+        let store = try SQLiteMemory(path: path)
+        let spy = IntentExternalSpy()
+        let harness = ToolHarness(tools: [
+            IntentSpyTool(descriptor: .init(name: ToolName.music, summary: "Music", risk: .external), spy: spy),
+        ])
+        #expect(ToolGrants().allows(ToolName.music))
+        let reply = try await PikoIntentRunner.ask(
+            "Play Deep Focus", memory: store,
+            decider: IntentStubDecider(.init(
+                decision: .act([ToolCall(tool: ToolName.music, text: "Deep Focus")]),
+                source: .rules(reason: "Parser matched explicit music.play request"),
+                requiresExplicitConfirmation: true)),
+            harness: harness, grants: ToolGrants(), authorization: allAuthorized,
+            island: { _ in }, queueForHome: { _ in })
+        #expect(await spy.ran == 0)
+        #expect(reply.contains("Open Piko to confirm"))
+    }
+
     @Test("Off screen, a granted tool whose permission is not yet determined waits for Home")
     func undeterminedPermissionWaitsForHome() async throws {
         let path = intentFixturePath()

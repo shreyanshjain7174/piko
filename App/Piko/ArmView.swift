@@ -1278,7 +1278,8 @@ final class HomeViewModel: ObservableObject {
                     var talk = Conversation()
                     let reply = await talk.begin(plan, context: calendar, now: .now,
                                                  descriptors: app.harness.descriptors,
-                                                 requiresExplicitConfirmation: pending != nil,
+                                                 requiresExplicitConfirmation: pending != nil
+                                                     || decision.requiresExplicitConfirmation,
                                                  grants: toolGrants)
                     guard isCurrent(requestID, session: session) else { return }
                     conversation = talk

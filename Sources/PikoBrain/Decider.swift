@@ -85,7 +85,9 @@ public struct ModelDecider: AssistantDeciding {
                                          detail: invalid ? Self.invalidModelReason : nil) {
                 switch result.decision {
                 case .answer, .ask:
-                    return parsed
+                    // The model took it as conversation ("Play a game with me"): read the act
+                    // back even for a granted tool. A timeout, failure or invalid draft keeps grants.
+                    return Self.confirmingFirst(parsed)
                 case .unknown where result.source == .model || invalid:
                     return parsed
                 case .act, .unknown:
@@ -106,8 +108,9 @@ public struct ModelDecider: AssistantDeciding {
         if context.pendingClarification == nil, Self.ruleRequest(current) != nil {
             switch result.decision {
             case .answer:
-                return try await ruleFallback(current, input: input, now: now,
-                                              reason: "Model answered an explicit action instead of proposing it")
+                return Self.confirmingFirst(try await ruleFallback(
+                    current, input: input, now: now,
+                    reason: "Model answered an explicit action instead of proposing it"))
             case .unknown where result.source == .model:
                 return try await ruleFallback(current, input: input, now: now,
                                               reason: "Model could not propose the explicit action")
@@ -500,25 +503,26 @@ public struct ModelDecider: AssistantDeciding {
         return pronouns.contains(kept.joined(separator: " "))
     }
 
+    private static let commandWrappers = ["piko, ", "piko ", "please ", "can you ", "could you "]
+
     /// `normalizedCommand` without lowercasing, so names and bodies keep the user's casing.
     private static func strippedWrappers(_ request: String) -> String {
         var text = request.trimmingCharacters(in: .whitespacesAndNewlines)
-        let wrappers = ["piko, ", "piko ", "please ", "can you ", "could you "]
         for _ in 0..<3 {
-            guard let prefix = wrappers.first(where: text.lowercased().hasPrefix) else { break }
+            guard let prefix = commandWrappers.first(where: text.lowercased().hasPrefix) else { break }
             text = String(text.dropFirst(prefix.count))
         }
         return text
     }
 
     private static func normalizedCommand(_ request: String) -> String {
-        var text = request.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
-        let wrappers = ["piko, ", "piko ", "please ", "can you ", "could you "]
-        for _ in 0..<3 {
-            guard let prefix = wrappers.first(where: text.hasPrefix) else { break }
-            text = String(text.dropFirst(prefix.count))
-        }
-        return text
+        strippedWrappers(request).lowercased()
+    }
+
+    /// An act that overrode a model reply: `Conversation` reads it back whatever the grants.
+    private static func confirmingFirst(_ result: DecisionResult) -> DecisionResult {
+        guard case .act = result.decision else { return result }
+        return .init(decision: result.decision, source: result.source, requiresExplicitConfirmation: true)
     }
 
     private static func failureReason(_ error: Error) -> String {

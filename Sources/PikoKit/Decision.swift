@@ -60,9 +60,13 @@ public enum Decision: Sendable, Equatable {
 public struct DecisionResult: Sendable, Equatable {
     public let decision: Decision
     public let source: EngineSource
+    /// The act overrode a model reply or question, so it is read back even for a granted tool.
+    /// Pass it to `Conversation.begin(requiresExplicitConfirmation:)`.
+    public let requiresExplicitConfirmation: Bool
 
-    public init(decision: Decision, source: EngineSource) {
+    public init(decision: Decision, source: EngineSource, requiresExplicitConfirmation: Bool = false) {
         self.decision = decision
         self.source = source
+        self.requiresExplicitConfirmation = requiresExplicitConfirmation
     }
 }

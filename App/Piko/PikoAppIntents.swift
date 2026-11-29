@@ -218,6 +218,8 @@ enum PikoIntentRunner {
                 context: authorization[.calendar] == .authorized ? calendar : nil,
                 now: now,
                 descriptors: harness.descriptors,
+                // A parser act that overrode a model reply never runs unasked from Siri.
+                requiresExplicitConfirmation: decision.requiresExplicitConfirmation,
                 grants: grants
             )
             switch reply {

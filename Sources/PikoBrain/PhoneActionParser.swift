@@ -336,8 +336,20 @@ public enum PhoneActionParser {
             "start playing ", "play the playlist ", "play playlist ", "play the song ", "play song ",
             "play the album ", "play album ", "play music by ", "play ", "put on ", "listen to ",
         ])
-        guard !query.isEmpty else { return nil }
+        guard !query.isEmpty, !isConversationalPlay(query) else { return nil }
         return .play(query)
+    }
+
+    /// "Play a game with me", "play devil's advocate", "play outside": a turn of phrase, not music.
+    /// Phrases block anything that starts with them; single words only alone or before "with"
+    /// so titles such as "Nice For What" still play.
+    private static func isConversationalPlay(_ query: String) -> Bool {
+        let text = query.lowercased().replacingOccurrences(of: "’", with: "'")
+            .trimmingCharacters(in: CharacterSet(charactersIn: ".!? "))
+        let phrases = ["a game", "with me", "devil's advocate", "hard to get", "it cool", "it safe", "pretend"]
+        if phrases.contains(where: { text == $0 || text.hasPrefix($0 + " ") }) { return true }
+        let words = ["outside", "along", "nice", "fair", "dead", "games"]
+        return words.contains(where: { text == $0 || text.hasPrefix($0 + " with ") })
     }
 
     // MARK: - Contact

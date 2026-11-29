@@ -335,6 +335,86 @@ struct ExplicitActionFallbackTests {
         #expect(result == .init(decision: .ask("Which album?"), source: .model))
     }
 
+    // MARK: - Final review: conversational "play" and parser overrides
+
+    @Test func conversationalPlayIsNotMusic() async throws {
+        let failing = ModelDecider(generate: { _, _, _ in throw PikoError.brainUnavailable("modelNotReady") })
+        for request in [
+            "Play a game with me", "Play devil's advocate", "Play devil’s advocate", "Play outside",
+            "play outside", "Play along", "Play pretend", "Play it cool", "Play nice", "Play fair",
+            "Play dead", "Play hard to get", "Play a game", "Piko, play a game of chess with me",
+            "Play nice with your sister", "Play along with me",
+        ] {
+            let answered = try await decide(request, .init(kind: "answer", reply: "Sure, let's play!", steps: []))
+            #expect(!parsed(answered), "\(request) became \(answered.decision)")
+            #expect(answered.decision == .answer("Sure, let's play!"), "\(request)")
+            let failed = try await failing.decide(request, context: .init(), tools: tools, now: now)
+            if case .act = failed.decision { Issue.record("\(request) acted after a generation failure") }
+            let command = request.replacingOccurrences(of: "Piko, ", with: "")
+            #expect(PhoneActionParser.music(from: command) == nil, "\(request)")
+        }
+        let focus = try await decide("Play Deep Focus", .init(kind: "answer", reply: "Okay.", steps: []))
+        #expect(try parserAct(focus, tool: ToolName.music).text == "Deep Focus")
+        #expect(PhoneActionParser.music(from: "Play Nice For What") == .play("Nice For What"))
+    }
+
+    @Test func parserOverrideOfModelReplyNeedsConfirmEvenWhenGranted() async throws {
+        let granted = ToolGrants()
+        #expect(granted.allows(ToolName.music) && granted.allows(ToolName.maps))
+        let overrides: [(String, ModelDecider.Draft)] = [
+            ("Play Deep Focus", .init(kind: "answer", reply: "Okay.", steps: [])),
+            ("Play Deep Focus", .init(kind: "ask", reply: "Which album?", steps: [])),
+            ("Directions to Bengaluru Airport", .init(kind: "answer", reply: "Head north.", steps: [])),
+            ("Set a 10 minute timer for pasta", .init(kind: "ask", reply: "How long?", steps: [])),
+        ]
+        for (request, draft) in overrides {
+            let result = try await decide(request, draft)
+            guard case .act(let plan) = result.decision else { Issue.record("\(request) did not act"); continue }
+            #expect(result.requiresExplicitConfirmation, "\(request) with \(draft.kind)")
+            var talk = Conversation()
+            let reply = await talk.begin(plan, context: nil, now: now,
+                                         requiresExplicitConfirmation: result.requiresExplicitConfirmation,
+                                         grants: granted)
+            guard case .confirm = reply else { Issue.record("\(request) ran without asking: \(reply)"); continue }
+            #expect(plan.allSatisfy { talk.requiresConfirmation($0) && !talk.isApproved($0) }, "\(request)")
+        }
+    }
+
+    @Test func ruleRouteOverrideOfModelAnswerNeedsConfirm() async throws {
+        let result = try await decide("I need to sleep", .init(kind: "answer", reply: "Get some rest!", steps: []))
+        guard case .act(let plan) = result.decision else { Issue.record("rule route did not act"); return }
+        #expect(result.requiresExplicitConfirmation)
+        var talk = Conversation()
+        let reply = await talk.begin(plan, context: nil, now: now,
+                                     requiresExplicitConfirmation: result.requiresExplicitConfirmation,
+                                     grants: ToolGrants())
+        guard case .confirm = reply else { Issue.record("rule override ran without asking: \(reply)"); return }
+    }
+
+    @Test func parserAfterFailureOrInvalidDraftKeepsGrants() async throws {
+        let timedOut = ModelDecider(generate: { _, _, _ in
+            try await Task.sleep(for: .seconds(5))
+            return .init(kind: "answer", reply: "late", steps: [])
+        }, deadline: .milliseconds(20))
+        let failing = ModelDecider(generate: { _, _, _ in throw PikoError.brainUnavailable("modelNotReady") })
+        let invalid = ModelDecider(generate: { _, _, _ in .init(kind: "mystery", reply: "", steps: []) })
+        let unknown = ModelDecider(generate: { _, _, _ in .init(kind: "unknown", reply: "Not sure.", steps: []) })
+        for decider in [timedOut, failing, invalid, unknown] {
+            let result = try await decider.decide("Play Deep Focus", context: .init(), tools: tools, now: now)
+            guard case .act(let plan) = result.decision else { Issue.record("no parser act: \(result)"); continue }
+            #expect(!result.requiresExplicitConfirmation)
+            var talk = Conversation()
+            let reply = await talk.begin(plan, context: nil, now: now,
+                                         requiresExplicitConfirmation: result.requiresExplicitConfirmation,
+                                         grants: ToolGrants())
+            guard case .run = reply else { Issue.record("granted parser act asked: \(reply)"); continue }
+        }
+        let model = try await decide("Play Deep Focus", .init(kind: "act", reply: "", steps: [
+            .init(tool: ToolName.music, text: "Deep Focus", when: nil),
+        ]))
+        #expect(model.source == .model && !model.requiresExplicitConfirmation)
+    }
+
     @Test func generationFailureUsesParserForExplicitPhoneAction() async throws {
         let result = try await ModelDecider(generate: { _, _, _ in
             throw PikoError.brainUnavailable("modelNotReady")
