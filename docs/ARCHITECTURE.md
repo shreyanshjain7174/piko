@@ -130,8 +130,14 @@ scene and presentation visibility; the renderer tears down its view and update t
 
 Voice and typed requests share the existing `Conversation` and `ToolHarness`. Typed input is
 recorded as user text without re-dictating or rewriting it. A typed clarification never starts
-voice capture. External actions still wait for the existing confirmation. Results and errors
-remain visible even when Quiet mode or learned habits suppress routine speech and celebration.
+voice capture. External actions confirm unless the user lets Piko do them without asking
+(Settings › Let Piko do without asking; `ToolGrants`, app-only UserDefaults). Timers, music,
+Maps, contact lookup, reminders, calendar events and message/email drafts are allowed by default;
+shortcuts are not, and memory writes always confirm. Message and email drafts still stop at the
+system sheet's Send. Off screen (Siri, background Talk), allowed tools that need no screen run at
+once; ones that open another app or a sheet wait for Home and the Island says "Open to finish".
+Results and errors remain visible even when Quiet mode or learned habits suppress routine
+speech and celebration.
 Superseded planning responses cannot run after dismissal. An already-approved action that is
 finishing is not presented as cancelled.
 Capture startup is separately owned and cancelled across permission, preparation, activity and
