@@ -24,11 +24,17 @@ public struct ModelDecider: AssistantDeciding {
     public typealias Generate = @Sendable (_ instructions: String, _ prompt: String,
                                            _ offeredTools: [ToolDescriptor]) async throws -> Draft
 
+    /// Long enough for a cold on-device model load; short enough that the Island never sits on
+    /// "Thinking" for minutes.
+    public static let defaultDeadline: Duration = .seconds(20)
+
     private let generate: Generate
+    private let deadline: Duration
     private let fallback = OrganizerPlanner(organizer: RuleOrganizer())
 
-    public init(generate: Generate? = nil) {
+    public init(generate: Generate? = nil, deadline: Duration = ModelDecider.defaultDeadline) {
         self.generate = generate ?? Self.defaultGenerate
+        self.deadline = deadline
     }
 
     public func decide(_ request: String, context: DecisionContext = .init(),
@@ -47,7 +53,11 @@ public struct ModelDecider: AssistantDeciding {
         }
         let draft: Draft
         do {
-            draft = try await generate(input.instructions, input.prompt, input.offered)
+            // A timeout takes the generation-failure route below; caller cancellation still throws.
+            let (generate, instructions, prompt, offered) = (generate, input.instructions, input.prompt, input.offered)
+            draft = try await GenerationDeadline.run(deadline) {
+                try await generate(instructions, prompt, offered)
+            }
         } catch is CancellationError {
             throw CancellationError()
         } catch {
@@ -513,6 +523,8 @@ public struct ModelDecider: AssistantDeciding {
 
     private static func failureReason(_ error: Error) -> String {
         switch error {
+        case is GenerationTimeout:
+            return "Model timed out"
         case PikoError.brainUnavailable(let reason):
             return "Model unavailable: \(String(reason.prefix(80)))"
         case PikoError.brainBudgetExceeded(let milliseconds):
