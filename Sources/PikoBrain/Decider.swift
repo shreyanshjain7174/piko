@@ -87,7 +87,7 @@ public struct ModelDecider: AssistantDeciding {
                 case .answer, .ask:
                     // The model took it as conversation ("Play a game with me"): read the act
                     // back even for a granted tool. A timeout, failure or invalid draft keeps grants.
-                    return Self.confirmingFirst(parsed)
+                    return Self.confirmingFirst(parsed, offered: input.offered)
                 case .unknown where result.source == .model || invalid:
                     return parsed
                 case .act, .unknown:
@@ -110,7 +110,7 @@ public struct ModelDecider: AssistantDeciding {
             case .answer:
                 return Self.confirmingFirst(try await ruleFallback(
                     current, input: input, now: now,
-                    reason: "Model answered an explicit action instead of proposing it"))
+                    reason: "Model answered an explicit action instead of proposing it"), offered: input.offered)
             case .unknown where result.source == .model:
                 return try await ruleFallback(current, input: input, now: now,
                                               reason: "Model could not propose the explicit action")
@@ -519,9 +519,13 @@ public struct ModelDecider: AssistantDeciding {
         strippedWrappers(request).lowercased()
     }
 
-    /// An act that overrode a model reply: `Conversation` reads it back whatever the grants.
-    private static func confirmingFirst(_ result: DecisionResult) -> DecisionResult {
-        guard case .act = result.decision else { return result }
+    /// An act that overrode a model reply: `Conversation` reads it back whatever the grants. A plan
+    /// of only local steps (a note) never needed a confirm, so it is left alone.
+    private static func confirmingFirst(_ result: DecisionResult, offered: [ToolDescriptor]) -> DecisionResult {
+        guard case .act(let calls) = result.decision, calls.contains(where: { call in
+            let risk = offered.first(where: { $0.name == call.tool })?.risk
+            return risk != .local && risk != .read
+        }) else { return result }
         return .init(decision: result.decision, source: result.source, requiresExplicitConfirmation: true)
     }
 

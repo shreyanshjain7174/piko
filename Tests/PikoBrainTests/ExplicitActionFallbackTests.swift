@@ -391,6 +391,25 @@ struct ExplicitActionFallbackTests {
         guard case .confirm = reply else { Issue.record("rule override ran without asking: \(reply)"); return }
     }
 
+    @Test func overrideFilingOnlyALocalNoteStillSaves() async throws {
+        let local = tools.map {
+            ToolDescriptor(name: $0.name, summary: $0.summary,
+                           risk: [ToolName.note, ToolName.journal].contains($0.name) ? .local : .external)
+        }
+        let result = try await decide("Make a note native fallback check",
+                                      .init(kind: "answer", reply: "Noted!", steps: []), tools: local)
+        guard case .act(let plan) = result.decision else { Issue.record("explicit note did not act"); return }
+        #expect(plan.map(\.tool) == [ToolName.note])
+        #expect(!result.requiresExplicitConfirmation)
+        var talk = Conversation()
+        #expect(await talk.begin(plan, context: nil, now: now, descriptors: local,
+                                 requiresExplicitConfirmation: result.requiresExplicitConfirmation,
+                                 grants: ToolGrants()) == .run("Saved."))
+        let reminder = try await decide("I need to sleep", .init(kind: "answer", reply: "Rest!", steps: []),
+                                        tools: local)
+        #expect(reminder.requiresExplicitConfirmation)
+    }
+
     @Test func parserAfterFailureOrInvalidDraftKeepsGrants() async throws {
         let timedOut = ModelDecider(generate: { _, _, _ in
             try await Task.sleep(for: .seconds(5))
