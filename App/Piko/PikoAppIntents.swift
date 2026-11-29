@@ -1,5 +1,9 @@
+import AlarmKit
 import AppIntents
+import Contacts
+import EventKit
 import Foundation
+import MediaPlayer
 import PikoBrain
 import PikoKit
 
@@ -10,6 +14,57 @@ enum PikoIntentError: Error, CustomLocalizedStringResourceConvertible {
         switch self {
         case .emptyInput:
             "Tell Piko what you want to save or ask."
+        }
+    }
+}
+
+/// The live state of each permission a granted tool may prompt for. Reading a status never prompts.
+@MainActor
+enum OffScreenAuthorization {
+    static func current() -> [ToolPermission: ToolAuthorization] {
+        [
+            .alarms: alarms(AlarmManager.shared.authorizationState),
+            .mediaLibrary: mediaLibrary(MPMediaLibrary.authorizationStatus()),
+            .contacts: contacts(CNContactStore.authorizationStatus(for: .contacts)),
+            .reminders: eventKit(EKEventStore.authorizationStatus(for: .reminder)),
+            .calendar: eventKit(EKEventStore.authorizationStatus(for: .event)),
+        ]
+    }
+
+    static func alarms(_ state: AlarmManager.AuthorizationState) -> ToolAuthorization {
+        switch state {
+        case .authorized: .authorized
+        case .denied: .denied
+        case .notDetermined: .notDetermined
+        @unknown default: .notDetermined
+        }
+    }
+
+    static func mediaLibrary(_ status: MPMediaLibraryAuthorizationStatus) -> ToolAuthorization {
+        switch status {
+        case .authorized: .authorized
+        case .denied, .restricted: .denied
+        case .notDetermined: .notDetermined
+        @unknown default: .notDetermined
+        }
+    }
+
+    static func contacts(_ status: CNAuthorizationStatus) -> ToolAuthorization {
+        switch status {
+        case .authorized, .limited: .authorized
+        case .denied, .restricted: .denied
+        case .notDetermined: .notDetermined
+        @unknown default: .notDetermined
+        }
+    }
+
+    /// The reminder and calendar tools ask for full access, so write-only would prompt again.
+    static func eventKit(_ status: EKAuthorizationStatus) -> ToolAuthorization {
+        switch status {
+        case .fullAccess: .authorized
+        case .denied, .restricted: .denied
+        case .notDetermined, .writeOnly: .notDetermined
+        @unknown default: .notDetermined
         }
     }
 }
@@ -78,13 +133,17 @@ enum PikoIntentRunner {
     /// decides where it goes; labels are generic so nothing the user said reaches the Island.
     /// `queueForHome` receives the request when the turn ends waiting on the user, so Home can
     /// re-run it to its card. Only the steps `grants` covers run here; a granted step that needs the
-    /// screen (Maps, a draft sheet, a shortcut) is queued for Home with "Open to finish".
+    /// screen (Maps, a draft sheet, a shortcut) or a first-time permission prompt (`authorization`) is
+    /// queued for Home with "Open to finish". `calendar` checks clashes once calendar access is granted;
+    /// a clash is a question, which also waits for Home.
     static func ask(
         _ request: String,
         memory: any Memory,
         decider: any AssistantDeciding,
         harness: ToolHarness,
         grants: ToolGrants = .none,
+        calendar: (any CalendarContext)? = nil,
+        authorization: [ToolPermission: ToolAuthorization] = OffScreenAuthorization.current(),
         now: Date = .now,
         island: @MainActor (AssistantIslandStatus) -> Void = { _ in },
         queueForHome: @MainActor (String) -> Void = { _ in }
@@ -94,7 +153,8 @@ enum PikoIntentRunner {
         island(LiveActivityContent.thinkingStatus)
         do {
             let (reply, status) = try await respond(to: cleaned, memory: memory, decider: decider,
-                                                    harness: harness, grants: grants, now: now)
+                                                    harness: harness, grants: grants, calendar: calendar,
+                                                    authorization: authorization, now: now)
             if LiveActivityContent.queuesForHome(status) { queueForHome(cleaned) }
             island(status)
             return reply
@@ -110,6 +170,8 @@ enum PikoIntentRunner {
         decider: any AssistantDeciding,
         harness: ToolHarness,
         grants: ToolGrants,
+        calendar: (any CalendarContext)?,
+        authorization: [ToolPermission: ToolAuthorization],
         now: Date
     ) async throws -> (String, AssistantIslandStatus) {
         if let intent = PersonalIntent.parse(cleaned) {
@@ -149,17 +211,20 @@ enum PikoIntentRunner {
             }
 
             var conversation = Conversation()
+            // Without calendar access the clash check would prompt off screen; skip it then. A granted
+            // event then waits for Home on its permission, and an ungranted one waits on its confirm.
             let reply = await conversation.begin(
                 plan,
-                context: nil,
+                context: authorization[.calendar] == .authorized ? calendar : nil,
                 now: now,
                 descriptors: harness.descriptors,
                 grants: grants
             )
             switch reply {
             case .run:
-                // Off screen nothing can open another app or a sheet: the whole request waits for Home.
-                if ToolGrants.backgroundRoute(for: plan) == .queueForHome {
+                // Off screen nothing can open another app or a sheet, or ask for a permission: the
+                // whole request waits for Home.
+                if ToolGrants.backgroundRoute(for: plan, authorization: authorization) == .queueForHome {
                     return ("Open Piko to finish this.", LiveActivityContent.finishStatus)
                 }
                 // Nobody confirmed anything here: only the plan's granted steps are approved.
@@ -262,6 +327,7 @@ struct AskPikoIntent: AppIntent {
             decider: app.decider,
             harness: app.harness,
             grants: ToolGrantsStore().load(),
+            calendar: EventKitCalendar(),
             island: { app.showOffScreenTurn($0) },
             queueForHome: { app.queueAskForHome($0) }
         )

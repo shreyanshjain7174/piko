@@ -1,4 +1,8 @@
+import AlarmKit
+import Contacts
+import EventKit
 import Foundation
+import MediaPlayer
 import PikoBrain
 import PikoKit
 import PikoMemory
@@ -25,6 +29,14 @@ private actor IntentStubDecider: AssistantDeciding {
                 now: Date) async throws -> DecisionResult {
         result
     }
+}
+
+private let allAuthorized = Dictionary(uniqueKeysWithValues: ToolPermission.allCases.map {
+    ($0, ToolAuthorization.authorized)
+})
+
+private struct IntentClashCalendar: CalendarContext {
+    func busy(from start: Date, to end: Date) async -> [String] { ["Standup"] }
 }
 
 private actor IntentExternalSpy {
@@ -161,7 +173,7 @@ struct PikoAppIntentsTests {
             "set a timer for 10 minutes", memory: store,
             decider: IntentStubDecider(.init(
                 decision: .act([ToolCall(tool: ToolName.timer, text: "10 minutes")]), source: .model)),
-            harness: harness, grants: ToolGrants(),
+            harness: harness, grants: ToolGrants(), authorization: allAuthorized,
             island: { statuses.append($0) }, queueForHome: { queued.append($0) })
         #expect(await spy.ran == 1)
         #expect(queued.isEmpty)
@@ -172,12 +184,115 @@ struct PikoAppIntentsTests {
             "text Riya running late", memory: store,
             decider: IntentStubDecider(.init(
                 decision: .act([ToolCall(tool: ToolName.message, text: "Riya: Running late")]), source: .model)),
-            harness: harness, grants: ToolGrants(),
+            harness: harness, grants: ToolGrants(), authorization: allAuthorized,
             island: { statuses.append($0) }, queueForHome: { queued.append($0) })
         #expect(await spy.ran == 1)
         #expect(queued == ["text Riya running late"])
         #expect(statuses.last == LiveActivityContent.finishStatus)
         #expect(reply.contains("Open Piko to finish"))
+    }
+
+    @Test("Off screen, an ungranted shortcut waits on its confirm, not on Open to finish")
+    func ungrantedShortcutConfirms() async throws {
+        let path = intentFixturePath()
+        defer { removeIntentFixture(path) }
+        let store = try SQLiteMemory(path: path)
+        let spy = IntentExternalSpy()
+        let harness = ToolHarness(tools: [
+            IntentSpyTool(descriptor: .init(name: ToolName.shortcut, summary: "Shortcut", risk: .external), spy: spy),
+        ])
+        var statuses: [AssistantIslandStatus] = []
+        var queued: [String] = []
+        let reply = try await PikoIntentRunner.ask(
+            "run my Focus shortcut", memory: store,
+            decider: IntentStubDecider(.init(
+                decision: .act([ToolCall(tool: ToolName.shortcut, text: "Focus")]), source: .model)),
+            harness: harness, grants: ToolGrants(), authorization: allAuthorized,
+            island: { statuses.append($0) }, queueForHome: { queued.append($0) })
+        #expect(await spy.ran == 0)
+        #expect(reply.contains("Open Piko to confirm"))
+        #expect(statuses.last == LiveActivityContent.confirmStatus)
+        #expect(statuses.last != LiveActivityContent.finishStatus)
+        #expect(queued == ["run my Focus shortcut"])
+    }
+
+    @Test("Off screen, a granted tool whose permission is not yet determined waits for Home")
+    func undeterminedPermissionWaitsForHome() async throws {
+        let path = intentFixturePath()
+        defer { removeIntentFixture(path) }
+        let store = try SQLiteMemory(path: path)
+        let spy = IntentExternalSpy()
+        let harness = ToolHarness(tools: [
+            IntentSpyTool(descriptor: .init(name: ToolName.timer, summary: "Timer", risk: .external), spy: spy),
+        ])
+        var state = allAuthorized
+        state[.alarms] = .notDetermined
+        var statuses: [AssistantIslandStatus] = []
+        var queued: [String] = []
+        let reply = try await PikoIntentRunner.ask(
+            "set a timer for 10 minutes", memory: store,
+            decider: IntentStubDecider(.init(
+                decision: .act([ToolCall(tool: ToolName.timer, text: "10 minutes")]), source: .model)),
+            harness: harness, grants: ToolGrants(), authorization: state,
+            island: { statuses.append($0) }, queueForHome: { queued.append($0) })
+        #expect(await spy.ran == 0)
+        #expect(reply.contains("Open Piko to finish"))
+        #expect(statuses.last == LiveActivityContent.finishStatus)
+        #expect(queued == ["set a timer for 10 minutes"])
+    }
+
+    @Test("Off screen, a calendar clash becomes a question for Home; without access it is not checked")
+    func offScreenCalendarClash() async throws {
+        let path = intentFixturePath()
+        defer { removeIntentFixture(path) }
+        let store = try SQLiteMemory(path: path)
+        let spy = IntentExternalSpy()
+        let harness = ToolHarness(tools: [
+            IntentSpyTool(descriptor: .init(name: ToolName.calendar, summary: "Calendar", risk: .external), spy: spy),
+        ])
+        let when = Date().addingTimeInterval(86_400)
+        let decider = IntentStubDecider(.init(
+            decision: .act([ToolCall(tool: ToolName.calendar, text: "Dentist", when: when, timeKnown: true)]),
+            source: .model))
+        var statuses: [AssistantIslandStatus] = []
+        var queued: [String] = []
+        let clash = try await PikoIntentRunner.ask(
+            "add dentist tomorrow", memory: store, decider: decider,
+            harness: harness, grants: ToolGrants(), calendar: IntentClashCalendar(), authorization: allAuthorized,
+            island: { statuses.append($0) }, queueForHome: { queued.append($0) })
+        #expect(await spy.ran == 0)
+        #expect(clash.contains("Standup"))
+        #expect(statuses.last == LiveActivityContent.confirmStatus)
+        #expect(queued == ["add dentist tomorrow"])
+
+        var noAccess = allAuthorized
+        noAccess[.calendar] = .notDetermined
+        statuses = []
+        let held = try await PikoIntentRunner.ask(
+            "add dentist tomorrow", memory: store, decider: decider,
+            harness: harness, grants: ToolGrants(), calendar: IntentClashCalendar(), authorization: noAccess,
+            island: { statuses.append($0) }, queueForHome: { queued.append($0) })
+        #expect(await spy.ran == 0)
+        #expect(!held.contains("Standup"))
+        #expect(statuses.last == LiveActivityContent.finishStatus)
+    }
+
+    @Test("Framework permission states map to run, deny or wait for Home")
+    func authorizationMapping() {
+        #expect(OffScreenAuthorization.alarms(.authorized) == .authorized)
+        #expect(OffScreenAuthorization.alarms(.denied) == .denied)
+        #expect(OffScreenAuthorization.alarms(.notDetermined) == .notDetermined)
+        #expect(OffScreenAuthorization.mediaLibrary(.authorized) == .authorized)
+        #expect(OffScreenAuthorization.mediaLibrary(.restricted) == .denied)
+        #expect(OffScreenAuthorization.mediaLibrary(.notDetermined) == .notDetermined)
+        #expect(OffScreenAuthorization.contacts(.limited) == .authorized)
+        #expect(OffScreenAuthorization.contacts(.denied) == .denied)
+        #expect(OffScreenAuthorization.contacts(.notDetermined) == .notDetermined)
+        #expect(OffScreenAuthorization.eventKit(.fullAccess) == .authorized)
+        #expect(OffScreenAuthorization.eventKit(.writeOnly) == .notDetermined)
+        #expect(OffScreenAuthorization.eventKit(.restricted) == .denied)
+        #expect(OffScreenAuthorization.eventKit(.notDetermined) == .notDetermined)
+        #expect(Set(OffScreenAuthorization.current().keys) == Set(ToolPermission.allCases))
     }
 }
 #endif

@@ -318,6 +318,7 @@ final class AppComposition {
             return try await PikoIntentRunner.ask(
                 result.shipped, memory: memory, decider: decider, harness: harness,
                 grants: ToolGrantsStore().load(),
+                calendar: EventKitCalendar(),
                 island: { self.showOffScreenTurn($0) },
                 queueForHome: { text in
                     // Stop during the decision drops the turn; do not leave it waiting for Home.

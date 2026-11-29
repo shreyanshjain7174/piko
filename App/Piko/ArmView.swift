@@ -1760,12 +1760,32 @@ final class HomeViewModel: ObservableObject {
         #endif
     }
 
+    /// Hands the request to the queued-ask path, so opening Piko re-runs it on Home. The Island says
+    /// "Open to finish" until that queued ask expires. Nothing ran, so there is no outcome to record.
+    private func holdForHome(_ request: String) {
+        app.queueAskForHome(request)
+        conversation = Conversation()
+        actionRequest = nil
+        actionSession = nil
+        actionCaptureID = nil
+        assistant = nil
+        engineCaption = nil
+        app.showOffScreenTurn(LiveActivityContent.finishStatus)
+    }
+
     private func execute(_ plan: [ToolCall], ack: String, requestID: UUID, userText: String,
                          captureID: UUID?) async {
         let session = actionSession
         guard isCurrent(requestID, session: session), plan == conversation.plan,
               plan.allSatisfy({ !conversation.requiresConfirmation($0) || conversation.isConfirmed($0) }) else {
             notice = "That action needs a fresh confirmation."
+            return
+        }
+        // The user left while the turn was deciding: what needs the screen or a permission prompt
+        // waits for Home, the way a Siri ask does. Background-capable steps still run.
+        if !app.isOnScreen, let request = actionRequest,
+           ToolGrants.backgroundRoute(for: plan, authorization: OffScreenAuthorization.current()) == .queueForHome {
+            holdForHome(request)
             return
         }
         let decided = conversation

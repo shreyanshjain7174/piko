@@ -4,6 +4,8 @@ import PikoKit
 
 @Suite("Tool grants")
 struct ToolGrantsTests {
+    private let allAuthorized = Dictionary(uniqueKeysWithValues: ToolPermission.allCases.map { ($0, ToolAuthorization.authorized) })
+
     private let expectedDefaults: Set<String> = [
         "timer.set", "music.play", "maps.open", "contact.lookup",
         "reminder.create", "calendar.create", "message.compose", "mail.compose",
@@ -80,13 +82,66 @@ struct ToolGrantsTests {
               (ToolName.shortcut, .queueForHome),
           ])
     func backgroundSplit(tool: String, route: ToolGrants.BackgroundRoute) {
-        #expect(ToolGrants.backgroundRoute(for: [ToolCall(tool: tool, text: "x")]) == route)
+        #expect(ToolGrants.backgroundRoute(for: [ToolCall(tool: tool, text: "x")], authorization: allAuthorized) == route)
     }
 
     @Test("One step that needs the screen holds the whole plan for Home")
     func mixedPlanWaitsForHome() {
         let plan = [ToolCall(tool: ToolName.timer, text: "10 minutes"), ToolCall(tool: ToolName.maps, text: "cafe")]
-        #expect(ToolGrants.backgroundRoute(for: plan) == .queueForHome)
+        #expect(ToolGrants.backgroundRoute(for: plan, authorization: allAuthorized) == .queueForHome)
+    }
+
+    @Test("Each background-capable tool asks for its own system permission",
+          arguments: [
+              (ToolName.timer, ToolPermission.alarms),
+              (ToolName.music, .mediaLibrary),
+              (ToolName.contact, .contacts),
+              (ToolName.reminder, .reminders),
+              (ToolName.calendar, .calendar),
+          ])
+    func permissions(tool: String, permission: ToolPermission) {
+        #expect(ToolGrants.permission(for: tool) == permission)
+    }
+
+    @Test("Tools without a permission prompt need none")
+    func noPermission() {
+        for tool in [ToolName.note, ToolName.journal, ToolName.checkIn, ToolName.maps, ToolName.message,
+                     ToolName.mail, ToolName.shortcut, ToolName.remember, ToolName.forget] {
+            #expect(ToolGrants.permission(for: tool) == nil)
+        }
+    }
+
+    @Test("Off screen, a first-time permission waits for Home; authorized and denied run",
+          arguments: [ToolName.timer, ToolName.music, ToolName.contact, ToolName.reminder, ToolName.calendar])
+    func permissionSplit(tool: String) throws {
+        let permission = try #require(ToolGrants.permission(for: tool))
+        let plan = [ToolCall(tool: tool, text: "x")]
+        var state = allAuthorized
+        #expect(ToolGrants.backgroundRoute(for: plan, authorization: state) == .runNow)
+        state[permission] = .denied
+        #expect(ToolGrants.backgroundRoute(for: plan, authorization: state) == .runNow)
+        state[permission] = .notDetermined
+        #expect(ToolGrants.backgroundRoute(for: plan, authorization: state) == .queueForHome)
+        // Only this tool's own permission matters.
+        var others = Dictionary(uniqueKeysWithValues: ToolPermission.allCases.map { ($0, ToolAuthorization.notDetermined) })
+        others[permission] = .authorized
+        #expect(ToolGrants.backgroundRoute(for: plan, authorization: others) == .runNow)
+    }
+
+    @Test("A permission the caller does not report counts as not determined")
+    func missingAuthorizationQueues() {
+        #expect(ToolGrants.backgroundRoute(for: [ToolCall(tool: ToolName.timer, text: "5 minutes")],
+                                           authorization: [:]) == .queueForHome)
+        #expect(ToolGrants.backgroundRoute(for: [ToolCall(tool: ToolName.note, text: "milk")],
+                                           authorization: [:]) == .runNow)
+    }
+
+    @Test("One undetermined step holds the whole plan for Home")
+    func mixedPermissionPlan() {
+        var state = allAuthorized
+        state[.contacts] = .notDetermined
+        let plan = [ToolCall(tool: ToolName.timer, text: "5 minutes"), ToolCall(tool: ToolName.contact, text: "Riya")]
+        #expect(ToolGrants.backgroundRoute(for: plan, authorization: state) == .queueForHome)
     }
 
     @Test("Every grantable tool has a plain label")

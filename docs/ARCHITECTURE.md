@@ -135,7 +135,10 @@ voice capture. External actions confirm unless the user lets Piko do them withou
 Maps, contact lookup, reminders, calendar events and message/email drafts are allowed by default;
 shortcuts are not, and memory writes always confirm. Message and email drafts still stop at the
 system sheet's Send. Off screen (Siri, background Talk), allowed tools that need no screen run at
-once; ones that open another app or a sheet wait for Home and the Island says "Open to finish".
+once; ones that open another app or a sheet, or would ask for a permission for the first time,
+wait for Home and the Island says "Open to finish". A Home turn that finishes after the user left
+follows the same rule. Off-screen calendar events get the same clash check as Home once calendar
+access is granted.
 Results and errors remain visible even when Quiet mode or learned habits suppress routine
 speech and celebration.
 Superseded planning responses cannot run after dismissal. An already-approved action that is
