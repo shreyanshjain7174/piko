@@ -142,13 +142,15 @@ enum BenchRunner {
                 }
                 records.append(record)
                 let raw = await capture.latest.replacingOccurrences(of: "\n", with: " ")
-                emit("PIKO_BENCH_PROGRESS \(offset + 1)/\(prompts.count) pass=\(record.pass) ms=\(record.latencyMs) "
+                emit("PIKO_BENCH_PROGRESS \(offset + 1)/\(prompts.count) pass=\(record.pass) "
+                     + "product=\(record.productPass) ms=\(record.latencyMs) "
                      + "prompt=\(String(reflecting: prompt.text)) raw=\(String(reflecting: String(raw.prefix(400))))")
             }
             let summary = DecisionBenchmark.summary(label: label, records: records)
             summary.lines.forEach(emit)
             let end = MemoryFootprint.sample()
             emit("PIKO_BENCH_DONE label=\(String(reflecting: label)) passed=\(summary.passed)/\(summary.total) "
+                 + "product=\(summary.productPassed)/\(summary.total) "
                  + "p50_ms=\(summary.p50Ms) p95_ms=\(summary.p95Ms) load_ms=\(loadMs) "
                  + "footprint_after_load_mb=\(afterLoad.currentMB) peak_mb=\(end.peakMB)")
             finish()

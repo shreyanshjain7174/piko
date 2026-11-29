@@ -52,10 +52,32 @@ public struct ModelDecider: AssistantDeciding {
             throw CancellationError()
         } catch {
             try Task.checkCancellation()
-            return try await ruleFallback(current, input: input, now: now, reason: Self.failureReason(error))
+            let reason = Self.failureReason(error)
+            if let ask = Self.pronounOnlyAsk(current) { return ask }
+            if let parsed = parsedAction(current, input: input, now: now, detail: reason) { return parsed }
+            return try await ruleFallback(current, input: input, now: now, reason: reason)
         }
         try Task.checkCancellation()
         let result = validate(draft, current: current, context: context, input: input, now: now)
+        if context.pendingClarification == nil {
+            // "Remind me about it" has nothing to file; a model act would save the pronoun itself.
+            if let ask = Self.pronounOnlyAsk(current) {
+                if case .ask = result.decision, result.source == .model { return result }
+                return ask
+            }
+            // A strict parser match is an explicit phone command; a model reply, question or
+            // honest unknown is not an outcome for it. Invalid model output stays rejected.
+            if let parsed = parsedAction(current, input: input, now: now) {
+                switch result.decision {
+                case .answer, .ask:
+                    return parsed
+                case .unknown where result.source == .model:
+                    return parsed
+                case .act, .unknown:
+                    return result
+                }
+            }
+        }
         // A model reply is not an outcome for an explicit filing command. Use the same
         // bounded rule route instead of claiming the note/reminder was saved.
         if context.pendingClarification == nil, Self.ruleRequest(current) != nil {
@@ -302,6 +324,158 @@ public struct ModelDecider: AssistantDeciding {
             return !text.hasPrefix("remind me what") && leads.contains(where: text.hasPrefix)
         }) else { return nil }
         return lowered
+    }
+
+    // MARK: - Strict phone-command parser fallback
+
+    /// A strict parser match, run through the same offered-tool, memory and grounding checks as a
+    /// model step. Labelled `.rules` so a benchmark never counts it as a model success.
+    private func parsedAction(_ current: String, input: DecisionPrompt.Input, now: Date,
+                              detail: String? = nil) -> DecisionResult? {
+        guard let step = Self.explicitPhoneStep(current),
+              let call = Self.validated(step, current: current, clauses: [current], evidence: current,
+                                        offered: input.offered, now: now) else { return nil }
+        let reason = "Parser matched explicit \(call.tool) request"
+        return .init(decision: .act([call]), source: .rules(reason: detail.map { "\(reason) (\($0))" } ?? reason))
+    }
+
+    /// Only unambiguous command shapes: "directions to <place>", "text <name>: <body>",
+    /// "email <name> [about <subject>]: <body>", "set a <n> minute timer", "play <x>",
+    /// "look up <name> in contacts" and "run my <x> shortcut". Anything looser is left to the model.
+    private static func explicitPhoneStep(_ request: String) -> ModelPlanner.Draft? {
+        let text = strippedWrappers(request)
+        guard !text.isEmpty, text.unicodeScalars.count <= 240,
+              !text.unicodeScalars.contains(where: { $0 == "\0" || CharacterSet.newlines.contains($0) })
+        else { return nil }
+        let lowered = text.lowercased()
+        // Body text keeps its punctuation; a command shape drops a trailing full stop or "!".
+        let command = text.trimmingCharacters(in: CharacterSet(charactersIn: ".! "))
+        let commandLowered = command.lowercased()
+
+        if ["directions to ", "get directions to ", "get me directions to ", "navigate to ", "take me to "]
+            .contains(where: lowered.hasPrefix) {
+            guard !text.contains("?"), let route = PhoneActionParser.maps(from: command), route.isDirections,
+                  isContent(route.query) else { return nil }
+            return .init(tool: ToolName.maps, text: "directions to \(route.query)", when: nil)
+        }
+        if let lead = ["text ", "message "].first(where: lowered.hasPrefix) {
+            guard let (name, body) = splitAtColon(text.dropFirst(lead.count)), isRecipient(name) else { return nil }
+            return .init(tool: ToolName.message, text: "\(name): \(body)", when: nil)
+        }
+        if lowered.hasPrefix("email ") {
+            guard let (head, body) = splitAtColon(text.dropFirst("email ".count)) else { return nil }
+            var name = head
+            var subject = ""
+            if let about = head.range(of: " about ", options: .caseInsensitive) {
+                name = head[..<about.lowerBound].trimmingCharacters(in: .whitespaces)
+                subject = head[about.upperBound...].trimmingCharacters(in: .whitespaces)
+                guard !subject.isEmpty else { return nil }
+            }
+            guard isRecipient(name) else { return nil }
+            let mail = subject.isEmpty ? "\(name): \(body)" : "\(name) about \(subject): \(body)"
+            return .init(tool: ToolName.mail, text: mail, when: nil)
+        }
+        if let lead = ["set a ", "set an ", "start a ", "start an "].first(where: commandLowered.hasPrefix) {
+            let rest = String(command.dropFirst(lead.count))
+            guard !text.contains("?"),
+                  rest.range(of: Self.timerShape, options: [.regularExpression, .caseInsensitive]) != nil,
+                  PhoneActionParser.timer(from: rest) != nil else { return nil }
+            return .init(tool: ToolName.timer, text: rest, when: nil)
+        }
+        if commandLowered.hasPrefix("play "), !commandLowered.hasPrefix("play with ") {
+            guard !text.contains("?"), case .play(let query) = PhoneActionParser.music(from: command),
+                  isContent(query) else { return nil }
+            return .init(tool: ToolName.music, text: query, when: nil)
+        }
+        if ["look up ", "lookup "].contains(where: commandLowered.hasPrefix),
+           [" in contacts", " in my contacts"].contains(where: commandLowered.hasSuffix) {
+            guard !text.contains("?"), let name = PhoneActionParser.contact(from: command),
+                  isRecipient(name) else { return nil }
+            return .init(tool: ToolName.contact, text: name, when: nil)
+        }
+        if commandLowered.hasPrefix("run my "), commandLowered.hasSuffix(" shortcut") {
+            let name = String(command.dropFirst("run my ".count).dropLast(" shortcut".count))
+                .trimmingCharacters(in: .whitespaces)
+            guard !text.contains("?"), !name.contains(":"), isContent(name),
+                  name.unicodeScalars.count <= 60 else { return nil }
+            return .init(tool: ToolName.shortcut, text: name, when: nil)
+        }
+        return nil
+    }
+
+    /// "<n> minute timer", optionally "for/called/named <label>".
+    private static let timerShape =
+        #"^(\d+(\.\d+)?|[a-z]+(-[a-z]+)?)[ -]?(hours?|minutes?|seconds?) timer( (for|called|named) .+)?$"#
+
+    private static let pronouns: Set<String> = ["it", "that", "this", "them", "him", "her", "the thing"]
+
+    private static func splitAtColon(_ text: Substring) -> (String, String)? {
+        guard let colon = text.firstIndex(of: ":") else { return nil }
+        let left = text[..<colon].trimmingCharacters(in: .whitespaces)
+        let right = text[text.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+        guard !left.isEmpty, !right.isEmpty else { return nil }
+        return (left, right)
+    }
+
+    private static func isContent(_ text: String) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespaces)
+        return !trimmed.isEmpty && trimmed.unicodeScalars.count <= 120 && !PlanRepair.isFillerOnly(trimmed)
+            && !pronouns.contains(trimmed.lowercased())
+    }
+
+    /// A short name, number or address — never the start of a sentence like "Email is broken".
+    private static func isRecipient(_ text: String) -> Bool {
+        let stops: Set<String> = [
+            "is", "are", "was", "were", "be", "the", "a", "an", "it", "this", "that", "these", "those",
+            "about", "in", "on", "of", "for", "to", "from", "and", "or", "not", "me", "us", "does", "do",
+            "did", "can", "will", "should", "would", "message", "messages", "text", "texts", "email", "emails",
+        ]
+        let words = text.split(separator: " ")
+        guard let first = words.first, (1...4).contains(words.count), text.unicodeScalars.count <= 60,
+              !text.contains("?"), !stops.contains(first.lowercased()) else { return false }
+        return isContent(text)
+    }
+
+    /// Asks instead of filing a reminder or note whose only content is a pronoun ("Remind me about it").
+    private static func pronounOnlyAsk(_ request: String) -> DecisionResult? {
+        var text = normalizedCommand(request)
+            .trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(.init(charactersIn: ".!?,")))
+        if text.hasSuffix(" please") {
+            text = String(text.dropLast(" please".count)).trimmingCharacters(in: .whitespaces)
+        }
+        for lead in ["remind me to ", "remind me about ", "remind me of "] where text.hasPrefix(lead) {
+            guard pronouns.contains(String(text.dropFirst(lead.count))) else { return nil }
+            return .init(decision: .ask("What should I remind you about?"),
+                         source: .rules(reason: "Reminder content is only a pronoun"))
+        }
+        let notePronoun: Bool = {
+            for verb in ["write", "jot", "note"] {
+                if pronouns.contains(where: { text == "\(verb) \($0) down" }) { return true }
+            }
+            for lead in ["save a note ", "make a note ", "take a note ", "write down ", "jot down ",
+                         "note down ", "note "] where text.hasPrefix(lead) {
+                var rest = String(text.dropFirst(lead.count))
+                if let connector = ["about ", "of ", "on ", "that ", "for "].first(where: rest.hasPrefix) {
+                    rest = String(rest.dropFirst(connector.count))
+                }
+                return pronouns.contains(rest)
+            }
+            return false
+        }()
+        guard notePronoun else { return nil }
+        return .init(decision: .ask("What should I note down?"),
+                     source: .rules(reason: "Note content is only a pronoun"))
+    }
+
+    /// `normalizedCommand` without lowercasing, so names and bodies keep the user's casing.
+    private static func strippedWrappers(_ request: String) -> String {
+        var text = request.trimmingCharacters(in: .whitespacesAndNewlines)
+        let wrappers = ["piko, ", "piko ", "please ", "can you ", "could you "]
+        for _ in 0..<3 {
+            guard let prefix = wrappers.first(where: text.lowercased().hasPrefix) else { break }
+            text = String(text.dropFirst(prefix.count))
+        }
+        return text
     }
 
     private static func normalizedCommand(_ request: String) -> String {

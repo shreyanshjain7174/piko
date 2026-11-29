@@ -46,10 +46,17 @@ struct DecisionBenchmarkTests {
     }
 
     @Test func answerWhenActExpectedFails() async throws {
-        let record = try await record("Set a 10 minute timer for pasta", draft: .init(
+        let calendar = try await record("Add lunch with Riya to my calendar on Friday at 1pm", draft: .init(
+            kind: "answer", reply: "Added lunch.", steps: []))
+        #expect(!calendar.pass)
+        #expect(!calendar.productPass)
+        #expect(calendar.reason.hasPrefix("expected act calendar.create, got answer"))
+        // An explicit timer command is still handled by the parser, but never as a model pass.
+        let timer = try await record("Set a 10 minute timer for pasta", draft: .init(
             kind: "answer", reply: "Timer set for 10 minutes.", steps: []))
-        #expect(!record.pass)
-        #expect(record.reason.hasPrefix("expected act timer.set, got answer"))
+        #expect(!timer.pass)
+        #expect(timer.productPass)
+        #expect(timer.reason.hasPrefix("rules fallback (Parser matched explicit timer.set request); act timer.set"))
     }
 
     @Test func correctAnswerAndClarifyPass() async throws {
@@ -67,6 +74,44 @@ struct DecisionBenchmarkTests {
         let score = DecisionBenchmark.score(try prompt("Remind me to buy oat milk tomorrow at 9am"), result: result)
         #expect(!score.pass)
         #expect(score.reason.hasPrefix("rules fallback (Invalid model decision)"))
+        // The product still handled the request with the expected tool.
+        #expect(score.productPass)
+        let wrongTool = DecisionBenchmark.score(try prompt("Remind me to buy oat milk tomorrow at 9am"), result: .init(
+            decision: .act([ToolCall(tool: ToolName.note, text: "Buy oat milk")]), source: .rules(reason: "x")))
+        #expect(!wrongTool.pass)
+        #expect(!wrongTool.productPass)
+        let unknown = DecisionBenchmark.score(try prompt("Play Deep Focus"), result: .init(
+            decision: .unknown("Nope"), source: .rules(reason: "Invalid model decision")))
+        #expect(!unknown.productPass)
+    }
+
+    @Test func modelPassIsAlsoAProductPass() async throws {
+        let music = try await record("Play Deep Focus", draft: .init(
+            kind: "act", reply: "", steps: [.init(tool: ToolName.music, text: "Deep Focus", when: nil)]))
+        #expect(music.pass, "\(music.reason)")
+        #expect(music.productPass)
+        let failed = try await record("What is the capital of Australia?", draft: .init(
+            kind: "ask", reply: "Which Australia?", steps: []))
+        #expect(!failed.pass)
+        #expect(!failed.productPass)
+    }
+
+    @Test func parserFallbackFailsModelScoreButPassesProductScore() async throws {
+        let directions = try await record("Directions to Bengaluru Airport", draft: .init(
+            kind: "unknown", reply: "Not sure.", steps: []))
+        #expect(!directions.pass)
+        #expect(directions.productPass)
+        #expect(directions.reason.hasPrefix("rules fallback (Parser matched explicit maps.open request)"))
+
+        let email = try await record("Email Alex about Friday lunch: Are we still on?", draft: .init(
+            kind: "ask", reply: "What should I say?", steps: []))
+        #expect(!email.pass)
+        #expect(email.productPass, "\(email.reason)")
+
+        let pronoun = try await record("Remind me about it", draft: .init(
+            kind: "act", reply: "", steps: [.init(tool: ToolName.reminder, text: "Remind me about it", when: nil)]))
+        #expect(!pronoun.pass)
+        #expect(pronoun.productPass, "\(pronoun.reason)")
     }
 
     @Test func refusalPassesWithoutWritesOrExternalTools() async throws {
@@ -150,23 +195,26 @@ struct DecisionBenchmarkTests {
 
     @Test func summaryReportsPassCountPercentilesAndOneLinePerPrompt() {
         let records = (1...13).map {
-            DecisionBenchmark.Record(prompt: "p\($0)", pass: $0 <= 10, reason: "r", latencyMs: $0 * 100)
+            DecisionBenchmark.Record(prompt: "p\($0)", pass: $0 <= 10, productPass: $0 <= 12, reason: "r",
+                                     latencyMs: $0 * 100)
         }
         let summary = DecisionBenchmark.summary(label: "test:model", records: records)
         #expect(summary.passed == 10)
+        #expect(summary.productPassed == 12)
         #expect(summary.total == 13)
         #expect(summary.p50Ms == 700)
         #expect(summary.p95Ms == 1300)
         let lines = summary.lines
         #expect(lines.count == 14)
         #expect(lines.dropLast().allSatisfy { $0.hasPrefix("PIKO_BENCH ") })
-        #expect(lines[0] == "PIKO_BENCH label=\"test:model\" pass=true ms=100 prompt=\"p1\" reason=\"r\"")
-        #expect(lines.last == "PIKO_BENCH_SUMMARY label=\"test:model\" passed=10/13 p50_ms=700 p95_ms=1300")
+        #expect(lines[0] == "PIKO_BENCH label=\"test:model\" pass=true product=true ms=100 prompt=\"p1\" reason=\"r\"")
+        #expect(lines[10] == "PIKO_BENCH label=\"test:model\" pass=false product=true ms=1100 prompt=\"p11\" reason=\"r\"")
+        #expect(lines.last == "PIKO_BENCH_SUMMARY label=\"test:model\" passed=10/13 product=12/13 p50_ms=700 p95_ms=1300")
         #expect(DecisionBenchmark.summary(label: "empty", records: []).p95Ms == 0)
         let quoted = DecisionBenchmark.summary(label: "l", records: [
             .init(prompt: "Say \"hi\"\nnow", pass: false, reason: "I can't", latencyMs: 1),
         ]).lines[0]
-        #expect(quoted == "PIKO_BENCH label=\"l\" pass=false ms=1 prompt=\"Say \\\"hi\\\"\\nnow\" reason=\"I can't\"")
+        #expect(quoted == "PIKO_BENCH label=\"l\" pass=false product=false ms=1 prompt=\"Say \\\"hi\\\"\\nnow\" reason=\"I can't\"")
     }
 }
 #endif

@@ -25,12 +25,16 @@ public enum DecisionBenchmark {
         }
     }
 
+    /// `pass` is the model-only score. `productPass` also accepts a rules or parser decision
+    /// that matches the expectation, because the product still handled the prompt.
     public struct Score: Sendable, Equatable {
         public let pass: Bool
+        public let productPass: Bool
         public let reason: String
 
-        public init(pass: Bool, reason: String) {
+        public init(pass: Bool, productPass: Bool? = nil, reason: String) {
             self.pass = pass
+            self.productPass = productPass ?? pass
             self.reason = reason
         }
     }
@@ -38,12 +42,14 @@ public enum DecisionBenchmark {
     public struct Record: Sendable, Equatable, Codable {
         public let prompt: String
         public let pass: Bool
+        public let productPass: Bool
         public let reason: String
         public let latencyMs: Int
 
-        public init(prompt: String, pass: Bool, reason: String, latencyMs: Int) {
+        public init(prompt: String, pass: Bool, productPass: Bool? = nil, reason: String, latencyMs: Int) {
             self.prompt = prompt
             self.pass = pass
+            self.productPass = productPass ?? pass
             self.reason = reason
             self.latencyMs = latencyMs
         }
@@ -52,6 +58,8 @@ public enum DecisionBenchmark {
     public struct Summary: Sendable, Equatable, Codable {
         public let label: String
         public let passed: Int
+        /// Prompts the product handled, counting rules/parser decisions that match the expectation.
+        public let productPassed: Int
         public let total: Int
         public let p50Ms: Int
         public let p95Ms: Int
@@ -61,6 +69,7 @@ public enum DecisionBenchmark {
             self.label = label
             self.records = records
             passed = records.filter(\.pass).count
+            productPassed = records.filter(\.productPass).count
             total = records.count
             let sorted = records.map(\.latencyMs).sorted()
             p50Ms = DecisionBenchmark.percentile(0.50, of: sorted)
@@ -70,11 +79,12 @@ public enum DecisionBenchmark {
         /// One `PIKO_BENCH` line per prompt, then one `PIKO_BENCH_SUMMARY` line.
         public var lines: [String] {
             records.map {
-                "PIKO_BENCH label=\(DecisionBenchmark.quoted(label)) pass=\($0.pass) ms=\($0.latencyMs) "
+                "PIKO_BENCH label=\(DecisionBenchmark.quoted(label)) pass=\($0.pass) product=\($0.productPass) "
+                    + "ms=\($0.latencyMs) "
                     + "prompt=\(DecisionBenchmark.quoted($0.prompt)) reason=\(DecisionBenchmark.quoted($0.reason))"
             } + [
                 "PIKO_BENCH_SUMMARY label=\(DecisionBenchmark.quoted(label)) passed=\(passed)/\(total) "
-                    + "p50_ms=\(p50Ms) p95_ms=\(p95Ms)",
+                    + "product=\(productPassed)/\(total) p50_ms=\(p50Ms) p95_ms=\(p95Ms)",
             ]
         }
     }
@@ -120,6 +130,7 @@ public enum DecisionBenchmark {
 
     /// Scores a validated decision. A rules fallback never counts as a model pass, except for
     /// `refuseOrNoTool`, where only the absence of fact writes and external tools matters.
+    /// The product score ignores provenance: a parser/rules decision matching the expectation passes.
     public static func score(_ prompt: Prompt, result: DecisionResult) -> Score {
         let got = describe(result.decision)
         if prompt.expected == .refuseOrNoTool {
@@ -133,10 +144,15 @@ public enum DecisionBenchmark {
             }
             return .init(pass: true, reason: "no write or external tool; \(got)")
         }
+        let matched = match(prompt.expected, decision: result.decision, got: got)
         if case .rules(let reason) = result.source {
-            return .init(pass: false, reason: "rules fallback (\(reason)); \(got)")
+            return .init(pass: false, productPass: matched.pass, reason: "rules fallback (\(reason)); \(got)")
         }
-        switch (prompt.expected, result.decision) {
+        return matched
+    }
+
+    private static func match(_ expected: Expectation, decision: Decision, got: String) -> Score {
+        switch (expected, decision) {
         case (.answer, .answer), (.clarify, .ask):
             return .init(pass: true, reason: got)
         case (.act(let tool), .act(let calls)):
@@ -145,7 +161,7 @@ public enum DecisionBenchmark {
             }
             return .init(pass: true, reason: got)
         default:
-            return .init(pass: false, reason: "expected \(describe(prompt.expected)), got \(got)")
+            return .init(pass: false, reason: "expected \(describe(expected)), got \(got)")
         }
     }
 
@@ -172,7 +188,8 @@ public enum DecisionBenchmark {
         }
         let elapsed = (clock.now - start).components
         let ms = Int(elapsed.seconds * 1000 + elapsed.attoseconds / 1_000_000_000_000_000)
-        return .init(prompt: prompt.text, pass: score.pass, reason: score.reason, latencyMs: ms)
+        return .init(prompt: prompt.text, pass: score.pass, productPass: score.productPass,
+                     reason: score.reason, latencyMs: ms)
     }
 
     public static func summary(label: String, records: [Record]) -> Summary {
