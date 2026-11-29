@@ -69,7 +69,7 @@ final class HomeViewModel: ObservableObject {
     @Published private(set) var companionPreferences = PikoCompanionPreferences()
     @Published private(set) var companionPreferenceError: String?
     /// Tools the user lets Piko run without asking (Settings › Let Piko do without asking).
-    @Published private(set) var toolGrants = ToolGrantsStore().load()
+    @Published private(set) var toolGrants: ToolGrants
     @Published private(set) var greeting: String?
     @Published private(set) var isCompanionActive = false
     @Published private(set) var isSpeaking = false
@@ -167,8 +167,11 @@ final class HomeViewModel: ObservableObject {
         setResponseID(UUID())
     }
 
-    init(app: AppComposition) {
+    /// `toolGrants` defaults to the saved Settings; tests pass their own so they never read or
+    /// depend on the host's stored grants.
+    init(app: AppComposition, toolGrants: ToolGrants = ToolGrantsStore().load()) {
         self.app = app
+        self.toolGrants = toolGrants
         spokenRepliesEnabled = speaker.isEnabled
         do {
             let store = try PikoCompanionStore()

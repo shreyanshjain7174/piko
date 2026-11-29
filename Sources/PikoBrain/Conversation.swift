@@ -74,9 +74,13 @@ public struct Conversation: Sendable {
         return changesOutsidePiko(call)
     }
 
-    /// What the harness may run: a step of this plan the user confirmed, or one that needs no confirm.
+    /// What the harness may run. It asks only for steps whose live risk is external (or memory
+    /// writes): approve one the user accepted in the read-back, or a granted one. A step the review
+    /// saw as local is not approval, so a tool whose risk changed since the review still confirms.
     public func isApproved(_ call: ToolCall) -> Bool {
-        plan.contains(call) && (isConfirmed(call) || !requiresConfirmation(call))
+        guard plan.contains(call) else { return false }
+        if confirmedPlan.contains(call) { return true }
+        return !requiresConfirmation(call) && grants.allows(call.tool)
     }
 
     private func changesOutsidePiko(_ call: ToolCall) -> Bool {

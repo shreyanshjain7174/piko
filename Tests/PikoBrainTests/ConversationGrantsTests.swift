@@ -128,4 +128,31 @@ private struct GrantSpyTool: PikoTool {
         #expect(await ledger.ran == [ToolName.timer, ToolName.music])
         #expect(outcomes.last?.status == .skipped("Not approved"))
     }
+
+    @Test("A step reviewed as local that turns external before it runs is not approved unasked")
+    func staleLocalReviewIsNotApproval() async {
+        let call = ToolCall(tool: "fixture.skip", text: "second")
+        let grantedCall = ToolCall(tool: ToolName.timer, text: "5 minutes")
+        for grants in [ToolGrants.none, ToolGrants(), ToolGrants(granted: Set(ToolGrants.grantable))] {
+            var talk = Conversation()
+            let reviewed = [ToolDescriptor(name: "fixture.skip", summary: "", risk: .local),
+                            ToolDescriptor(name: ToolName.timer, summary: "", risk: .local)]
+            #expect(await talk.begin([call, grantedCall], context: nil, now: now, descriptors: reviewed,
+                                     grants: grants) == .run("Saved."))
+            // The harness asks only for a step whose live risk is external: the review said local.
+            #expect(!talk.isApproved(call))
+            #expect(talk.isApproved(grantedCall) == grants.allows(ToolName.timer))
+        }
+        // A step the user heard in the read-back and accepted stays approved.
+        var confirmed = Conversation()
+        let shortcut = ToolCall(tool: ToolName.shortcut, text: "run my Focus shortcut")
+        let reviewed = [ToolDescriptor(name: "fixture.skip", summary: "", risk: .local),
+                        ToolDescriptor(name: ToolName.shortcut, summary: "", risk: .external)]
+        guard case .confirm = await confirmed.begin([call, shortcut], context: nil, now: now,
+                                                     descriptors: reviewed, grants: ToolGrants()) else {
+            Issue.record("ungranted shortcut did not confirm"); return
+        }
+        #expect(await confirmed.hear("yes", context: nil, now: now) == .run("On it."))
+        #expect(confirmed.isApproved(call) && confirmed.isApproved(shortcut))
+    }
 }

@@ -235,7 +235,10 @@ struct SessionTurnPersistenceTests {
             harness: harness,
             turnAppendBeforeCommit: turnAppendBeforeCommit
         )
-        return (path, app, HomeViewModel(app: app))
+        // These tests pin the confirm boundary: every external step reads back unless a test
+        // grants it. The host's saved (default) grants would run a reminder unasked and prompt
+        // for Reminders access, which stalls the run on the simulator.
+        return (path, app, HomeViewModel(app: app, toolGrants: .none))
     }
 
     private func clean(_ path: URL) {
