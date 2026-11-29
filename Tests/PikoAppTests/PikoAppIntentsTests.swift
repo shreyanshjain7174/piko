@@ -143,5 +143,41 @@ struct PikoAppIntentsTests {
         #expect(factWriteReply.contains("Open Piko to confirm"))
         #expect(try await store.fact(forKey: "my/sister") == nil)
     }
+
+    @Test("Off screen, a granted timer runs now and a granted message draft waits for Home")
+    func askIntentHonoursGrantsAndTheForegroundSplit() async throws {
+        let path = intentFixturePath()
+        defer { removeIntentFixture(path) }
+        let store = try SQLiteMemory(path: path)
+        let spy = IntentExternalSpy()
+        let harness = ToolHarness(tools: [
+            IntentSpyTool(descriptor: .init(name: ToolName.timer, summary: "Timer", risk: .external), spy: spy),
+            IntentSpyTool(descriptor: .init(name: ToolName.message, summary: "Message", risk: .external), spy: spy),
+        ])
+
+        var statuses: [AssistantIslandStatus] = []
+        var queued: [String] = []
+        _ = try await PikoIntentRunner.ask(
+            "set a timer for 10 minutes", memory: store,
+            decider: IntentStubDecider(.init(
+                decision: .act([ToolCall(tool: ToolName.timer, text: "10 minutes")]), source: .model)),
+            harness: harness, grants: ToolGrants(),
+            island: { statuses.append($0) }, queueForHome: { queued.append($0) })
+        #expect(await spy.ran == 1)
+        #expect(queued.isEmpty)
+        #expect(statuses.last?.kind == .done)
+
+        statuses = []
+        let reply = try await PikoIntentRunner.ask(
+            "text Riya running late", memory: store,
+            decider: IntentStubDecider(.init(
+                decision: .act([ToolCall(tool: ToolName.message, text: "Riya: Running late")]), source: .model)),
+            harness: harness, grants: ToolGrants(),
+            island: { statuses.append($0) }, queueForHome: { queued.append($0) })
+        #expect(await spy.ran == 1)
+        #expect(queued == ["text Riya running late"])
+        #expect(statuses.last == LiveActivityContent.finishStatus)
+        #expect(reply.contains("Open Piko to finish"))
+    }
 }
 #endif

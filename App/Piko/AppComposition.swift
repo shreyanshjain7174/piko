@@ -306,8 +306,8 @@ final class AppComposition {
         liveActivityController.showAssistantTurn(status, queuedForHome: LiveActivityContent.queuesForHome(status))
     }
 
-    /// Decides a finished background turn the way Siri's "Ask Piko" does: local tools run, external
-    /// ones are never approved, and a turn that needs the user is queued for Home. The result is
+    /// Decides a finished background turn the way Siri's "Ask Piko" does: local and granted tools run,
+    /// other external ones are never approved, and a turn that needs the user or the screen is queued for Home. The result is
     /// marked handled first, so Home never runs it again. Returns the reply, nil if it threw.
     @discardableResult
     func decideOffScreen(_ result: CaptureResult) async -> String? {
@@ -317,6 +317,7 @@ final class AppComposition {
         do {
             return try await PikoIntentRunner.ask(
                 result.shipped, memory: memory, decider: decider, harness: harness,
+                grants: ToolGrantsStore().load(),
                 island: { self.showOffScreenTurn($0) },
                 queueForHome: { text in
                     // Stop during the decision drops the turn; do not leave it waiting for Home.

@@ -38,6 +38,8 @@ public struct Conversation: Sendable {
     public private(set) var confirmedPlan: [ToolCall] = []
     private var descriptorRisks: [String: ToolRisk]?
     private var requiresExplicitConfirmation = false
+    /// Tools the user lets Piko run without asking. Never covers memory writes.
+    public private(set) var grants: ToolGrants = .none
     private var acceptedClashes: Set<UUID> = []
     private var retried = false
 
@@ -47,9 +49,11 @@ public struct Conversation: Sendable {
 
     public mutating func begin(_ plan: [ToolCall], context: (any CalendarContext)?, now: Date,
                                descriptors: [ToolDescriptor]? = nil,
-                               requiresExplicitConfirmation: Bool = false) async -> Reply {
+                               requiresExplicitConfirmation: Bool = false,
+                               grants: ToolGrants = .none) async -> Reply {
         self.plan = plan
         self.requiresExplicitConfirmation = requiresExplicitConfirmation
+        self.grants = grants
         confirmedPlan = []
         descriptorRisks = descriptors.map { descriptors in
             Dictionary(descriptors.map { ($0.name, $0.risk) }, uniquingKeysWith: { first, _ in first })
@@ -66,6 +70,16 @@ public struct Conversation: Sendable {
 
     public func requiresConfirmation(_ call: ToolCall) -> Bool {
         if requiresExplicitConfirmation || call.tool == ToolName.remember || call.tool == ToolName.forget { return true }
+        if grants.allows(call.tool) { return false }
+        return changesOutsidePiko(call)
+    }
+
+    /// What the harness may run: a step of this plan the user confirmed, or one that needs no confirm.
+    public func isApproved(_ call: ToolCall) -> Bool {
+        plan.contains(call) && (isConfirmed(call) || !requiresConfirmation(call))
+    }
+
+    private func changesOutsidePiko(_ call: ToolCall) -> Bool {
         guard let descriptorRisks else { return Self.confirmable.contains(call.tool) }
         // Unknown tools are never an automatic local fast path.
         return descriptorRisks[call.tool] != .local && descriptorRisks[call.tool] != .read
@@ -134,7 +148,8 @@ public struct Conversation: Sendable {
         }
         guard plan.contains(where: requiresConfirmation) else {
             waiting = .none
-            return .run("Saved.")
+            // A granted action is not a save; Home then says "Done." rather than "Saved.".
+            return .run(plan.contains(where: changesOutsidePiko) ? "On it." : "Saved.")
         }
         waiting = .confirm
         return .confirm("I'll \(Self.summary(plan, now: now)). Shall I go ahead?")

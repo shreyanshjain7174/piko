@@ -141,6 +141,19 @@ private struct SettingsView: View {
                 }
 
                 Section {
+                    ForEach(ToolGrants.grantable, id: \.self) { tool in
+                        Toggle(ToolGrants.label(for: tool), isOn: Binding(
+                            get: { model.toolGrants.allows(tool) },
+                            set: { model.setToolGrant(tool, allowed: $0) }
+                        ))
+                    }
+                } header: {
+                    Text("Let Piko do without asking")
+                } footer: {
+                    Text("Turned off, Piko asks first. Messages and emails still wait for your Send. Changes to what Piko remembers about you always ask.")
+                }
+
+                Section {
                     SkinPicker(selection: model.skin, phase: model.phase) { model.selectSkin($0) }
                         .listRowInsets(EdgeInsets(top: 16, leading: 16, bottom: 16, trailing: 16))
                 } header: {

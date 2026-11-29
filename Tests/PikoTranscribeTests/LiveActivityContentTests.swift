@@ -197,4 +197,15 @@ struct LiveActivityContentTests {
         for status in waits { #expect(LiveActivityContent.queuesForHome(status), "\(status)") }
         for status in finished { #expect(!LiveActivityContent.queuesForHome(status), "\(status)") }
     }
+
+    @Test func aGrantedActionQueuedFromTheBackgroundSaysOpenToFinish() {
+        let status = LiveActivityContent.finishStatus
+        #expect(status == AssistantIslandStatus(kind: .needsConfirm, label: "Open to finish"))
+        #expect(status.label.count <= 40)
+        #expect(status != LiveActivityContent.confirmStatus)
+        // It waits on Home's card, so it is queued and clears with the queued ask.
+        #expect(LiveActivityContent.queuesForHome(status))
+        #expect(LiveActivityContent.clearDelay(for: status.kind, queuedForHome: true)
+                == .seconds(CaptureLaunchRequest.askLifetime))
+    }
 }

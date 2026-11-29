@@ -55,6 +55,10 @@ public enum LiveActivityContent {
     /// Shown when Piko waits on the user in the app: a confirm or a question.
     public static let confirmStatus = AssistantIslandStatus(kind: .needsConfirm, label: "Open to confirm")
 
+    /// Shown when an action the user lets Piko do without asking needs the screen (Maps, a draft
+    /// sheet, a shortcut) and was queued from Siri or a background Talk turn for Home.
+    public static let finishStatus = AssistantIslandStatus(kind: .needsConfirm, label: "Open to finish")
+
     /// Shown when a message or email draft waits for a yes.
     public static let draftStatus = AssistantIslandStatus(kind: .needsConfirm, label: "Draft ready to send")
 

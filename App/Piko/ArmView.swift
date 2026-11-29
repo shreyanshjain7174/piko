@@ -68,6 +68,8 @@ final class HomeViewModel: ObservableObject {
     @Published private(set) var weeklyDumps = 0
     @Published private(set) var companionPreferences = PikoCompanionPreferences()
     @Published private(set) var companionPreferenceError: String?
+    /// Tools the user lets Piko run without asking (Settings › Let Piko do without asking).
+    @Published private(set) var toolGrants = ToolGrantsStore().load()
     @Published private(set) var greeting: String?
     @Published private(set) var isCompanionActive = false
     @Published private(set) var isSpeaking = false
@@ -380,6 +382,18 @@ final class HomeViewModel: ObservableObject {
             greeting = nil
             celebrationTask?.cancel()
             isCelebrating = false
+        }
+    }
+
+    func setToolGrant(_ tool: String, allowed: Bool) {
+        var grants = toolGrants
+        grants.set(tool, allowed: allowed)
+        do {
+            try ToolGrantsStore().save(grants)
+            toolGrants = grants
+        } catch {
+            notice = "Piko could not save that setting. Please try again."
+            print("Piko tool grants: save failed: \(error)")
         }
     }
 
@@ -1264,7 +1278,8 @@ final class HomeViewModel: ObservableObject {
                     var talk = Conversation()
                     let reply = await talk.begin(plan, context: calendar, now: .now,
                                                  descriptors: app.harness.descriptors,
-                                                 requiresExplicitConfirmation: pending != nil)
+                                                 requiresExplicitConfirmation: pending != nil,
+                                                 grants: toolGrants)
                     guard isCurrent(requestID, session: session) else { return }
                     conversation = talk
                     actionRequest = request
@@ -1753,7 +1768,7 @@ final class HomeViewModel: ObservableObject {
             notice = "That action needs a fresh confirmation."
             return
         }
-        let confirmed = conversation.confirmedPlan
+        let decided = conversation
         let receiptCaptureID = captureID ?? actionCaptureID
         let personalWrite = plan.allSatisfy {
             $0.tool == ToolName.remember || $0.tool == ToolName.forget
@@ -1765,7 +1780,8 @@ final class HomeViewModel: ObservableObject {
         isExecutingTools = true
         defer { isExecutingTools = false }
         assistant = .thinking
-        let outcomes = await app.harness.run(plan, approve: { confirmed.contains($0) })
+        // Exactly the steps of this plan the user confirmed or lets Piko do without asking.
+        let outcomes = await app.harness.run(plan, approve: { decided.isApproved($0) })
         guard isCurrent(requestID, session: session) else { return }
         if !personalWrite, outcomes.contains(where: {
             if case .done = $0.status { true } else { false }

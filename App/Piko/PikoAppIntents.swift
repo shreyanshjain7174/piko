@@ -77,12 +77,14 @@ enum PikoIntentRunner {
     /// `island` receives the turn's Live Activity status (thinking, then one outcome). The caller
     /// decides where it goes; labels are generic so nothing the user said reaches the Island.
     /// `queueForHome` receives the request when the turn ends waiting on the user, so Home can
-    /// re-run it to its card. Nothing is approved here.
+    /// re-run it to its card. Only the steps `grants` covers run here; a granted step that needs the
+    /// screen (Maps, a draft sheet, a shortcut) is queued for Home with "Open to finish".
     static func ask(
         _ request: String,
         memory: any Memory,
         decider: any AssistantDeciding,
         harness: ToolHarness,
+        grants: ToolGrants = .none,
         now: Date = .now,
         island: @MainActor (AssistantIslandStatus) -> Void = { _ in },
         queueForHome: @MainActor (String) -> Void = { _ in }
@@ -92,7 +94,7 @@ enum PikoIntentRunner {
         island(LiveActivityContent.thinkingStatus)
         do {
             let (reply, status) = try await respond(to: cleaned, memory: memory, decider: decider,
-                                                    harness: harness, now: now)
+                                                    harness: harness, grants: grants, now: now)
             if LiveActivityContent.queuesForHome(status) { queueForHome(cleaned) }
             island(status)
             return reply
@@ -107,6 +109,7 @@ enum PikoIntentRunner {
         memory: any Memory,
         decider: any AssistantDeciding,
         harness: ToolHarness,
+        grants: ToolGrants,
         now: Date
     ) async throws -> (String, AssistantIslandStatus) {
         if let intent = PersonalIntent.parse(cleaned) {
@@ -150,12 +153,18 @@ enum PikoIntentRunner {
                 plan,
                 context: nil,
                 now: now,
-                descriptors: harness.descriptors
+                descriptors: harness.descriptors,
+                grants: grants
             )
             switch reply {
             case .run:
-                // Defense in depth: background Siri/Shortcuts calls never auto-approve external tools.
-                let outcomes = await harness.run(plan, approve: { _ in false })
+                // Off screen nothing can open another app or a sheet: the whole request waits for Home.
+                if ToolGrants.backgroundRoute(for: plan) == .queueForHome {
+                    return ("Open Piko to finish this.", LiveActivityContent.finishStatus)
+                }
+                // Nobody confirmed anything here: only the plan's granted steps are approved.
+                let decided = conversation
+                let outcomes = await harness.run(plan, approve: { decided.isApproved($0) })
                 let summary = outcomes.map { outcome -> String in
                     switch outcome.status {
                     case .done(let text): text
@@ -233,11 +242,11 @@ struct SearchPikoMemoryIntent: AppIntent {
 }
 
 /// Asks Piko a question or saves a local note/journal entry from Siri or Shortcuts.
-/// External phone actions always require opening Piko to confirm.
+/// External phone actions the user has not let Piko do without asking still open Piko to confirm.
 struct AskPikoIntent: AppIntent {
     static let title: LocalizedStringResource = "Ask Piko"
     static let description = IntentDescription(
-        "Ask Piko a question or file a local note on this iPhone. External actions still ask in Piko."
+        "Ask Piko a question or file a local note on this iPhone. Actions you have not allowed still ask in Piko."
     )
     static let openAppWhenRun: Bool = false
 
@@ -252,6 +261,7 @@ struct AskPikoIntent: AppIntent {
             memory: app.memory,
             decider: app.decider,
             harness: app.harness,
+            grants: ToolGrantsStore().load(),
             island: { app.showOffScreenTurn($0) },
             queueForHome: { app.queueAskForHome($0) }
         )
