@@ -108,7 +108,7 @@ enum BenchRunner {
             emit("PIKO_BENCH_BEGIN warmup prompt=\(String(reflecting: warmUpPrompt.text))")
             let warmUp: DecisionBenchmark.Record
             do {
-                warmUp = try await DecisionBenchmark.evaluate(warmUpPrompt, generate: generate)
+                warmUp = try await DecisionBenchmark.evaluate(warmUpPrompt, fastPath: false, generate: generate)
             } catch {
                 emit("PIKO_BENCH_ERROR label=\(String(reflecting: label)) error=\(String(reflecting: "\(error)"))")
                 finish()
@@ -126,7 +126,7 @@ enum BenchRunner {
                 let capture = DraftCapture()
                 let record: DecisionBenchmark.Record
                 do {
-                    record = try await DecisionBenchmark.evaluate(prompt) { instructions, userPrompt, tools in
+                    record = try await DecisionBenchmark.evaluate(prompt, fastPath: false) { instructions, userPrompt, tools in
                         do {
                             let draft = try await generate(instructions, userPrompt, tools)
                             await capture.set(describe(draft))

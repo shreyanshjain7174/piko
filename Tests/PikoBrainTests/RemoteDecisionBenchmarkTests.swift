@@ -70,7 +70,7 @@ struct RemoteDecisionBenchmarkTests {
         var records: [DecisionBenchmark.Record] = []
         for prompt in DecisionBenchmark.prompts {
             let capture = RawCapture()
-            let record = try await DecisionBenchmark.evaluate(prompt) { instructions, userPrompt, _ in
+            let record = try await DecisionBenchmark.evaluate(prompt, fastPath: false) { instructions, userPrompt, _ in
                 let system = instructions + Self.adapterNote(provider)
                 var request = URLRequest(url: endpoint)
                 request.httpMethod = "POST"

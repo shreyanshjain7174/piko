@@ -199,7 +199,7 @@ struct PhoneActionTests {
             .init(kind: "act", reply: "", steps: [
                 .init(tool: ToolName.timer, text: "10 minutes pasta", when: nil),
             ])
-        }).decide("start a 10 minutes timer for pasta", context: .init(), tools: tools, now: now)
+        }, fastPath: false).decide("start a 10 minutes timer for pasta", context: .init(), tools: tools, now: now)
         guard case .act(let timerCalls) = timerResult.decision else {
             Issue.record("Expected timer.set action"); return
         }
@@ -242,7 +242,7 @@ struct PhoneActionTests {
             .init(kind: "act", reply: "", steps: [
                 .init(tool: ToolName.maps, text: "Open Apple Maps for directions to Bengaluru Airport", when: nil),
             ])
-        }).decide("Directions to Bengaluru Airport", context: .init(), tools: tools, now: now)
+        }, fastPath: false).decide("Directions to Bengaluru Airport", context: .init(), tools: tools, now: now)
         guard case .act(let mapCalls) = maps.decision else {
             Issue.record("Expected maps.open to pass after stripping 'Open Apple Maps for'"); return
         }
@@ -253,7 +253,7 @@ struct PhoneActionTests {
             .init(kind: "act", reply: "", steps: [
                 .init(tool: ToolName.timer, text: "10 minutes pasta", when: nil),
             ])
-        }).decide("Set a 10 minute timer for pasta", context: .init(), tools: tools, now: now)
+        }, fastPath: false).decide("Set a 10 minute timer for pasta", context: .init(), tools: tools, now: now)
         guard case .act(let timerCalls) = timer.decision else {
             Issue.record("Expected timer.set singular/plural minute grounding to pass"); return
         }
@@ -263,7 +263,7 @@ struct PhoneActionTests {
             .init(kind: "act", reply: "", steps: [
                 .init(tool: ToolName.shortcut, text: "Run your Gym shortcut", when: nil),
             ])
-        }).decide("Run my Gym shortcut", context: .init(), tools: tools, now: now)
+        }, fastPath: false).decide("Run my Gym shortcut", context: .init(), tools: tools, now: now)
         guard case .act(let scCalls) = shortcut.decision else {
             Issue.record("Expected shortcut.run 'Run your' prefix to pass"); return
         }
@@ -274,7 +274,7 @@ struct PhoneActionTests {
             .init(kind: "act", reply: "", steps: [
                 .init(tool: ToolName.maps, text: "Open Apple Maps for directions to Paris", when: nil),
             ])
-        }).decide("Directions to Bengaluru Airport", context: .init(), tools: tools, now: now)
+        }, fastPath: false).decide("Directions to Bengaluru Airport", context: .init(), tools: tools, now: now)
         guard case .act(let inventedCalls) = invented.decision else {
             Issue.record("Explicit directions should fall back to the parsed destination"); return
         }
@@ -314,7 +314,7 @@ struct PhoneActionTests {
         ] {
             let result = try await ModelDecider(generate: { _, _, _ in
                 .init(kind: "act", reply: "", steps: [.init(tool: ToolName.maps, text: stepText, when: nil)])
-            }).decide(request, context: .init(), tools: tools, now: now)
+            }, fastPath: false).decide(request, context: .init(), tools: tools, now: now)
             guard case .act(let calls) = result.decision else {
                 Issue.record("Expected maps.open for \(request), got \(result.decision)"); continue
             }
@@ -328,7 +328,7 @@ struct PhoneActionTests {
         // keeps the user's own destination instead.
         let invented = try await ModelDecider(generate: { _, _, _ in
             .init(kind: "act", reply: "", steps: [.init(tool: ToolName.maps, text: "Take me to Lalbagh", when: nil)])
-        }).decide("Take me to Cubbon Park", context: .init(), tools: tools, now: now)
+        }, fastPath: false).decide("Take me to Cubbon Park", context: .init(), tools: tools, now: now)
         guard case .act(let inventedCalls) = invented.decision else {
             Issue.record("Explicit directions should fall back to the parsed destination"); return
         }

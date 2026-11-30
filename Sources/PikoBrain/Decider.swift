@@ -30,11 +30,14 @@ public struct ModelDecider: AssistantDeciding {
 
     private let generate: Generate
     private let deadline: Duration
+    private let fastPath: Bool
     private let fallback = OrganizerPlanner(organizer: RuleOrganizer())
 
-    public init(generate: Generate? = nil, deadline: Duration = ModelDecider.defaultDeadline) {
+    public init(generate: Generate? = nil, deadline: Duration = ModelDecider.defaultDeadline,
+                fastPath: Bool = true) {
         self.generate = generate ?? Self.defaultGenerate
         self.deadline = deadline
+        self.fastPath = fastPath
     }
 
     public func decide(_ request: String, context: DecisionContext = .init(),
@@ -50,6 +53,14 @@ public struct ModelDecider: AssistantDeciding {
         }
         guard let input = DecisionPrompt.make(current, context: context, tools: tools) else {
             return invalidInput("Decision prompt exceeds the 8,000-character limit")
+        }
+        if fastPath, context.pendingClarification == nil {
+            if let ask = Self.pronounOnlyAsk(current, offered: input.offered, now: now) { return ask }
+            if let parsed = parsedAction(current, input: input, now: now,
+                                         allowedTools: Self.fastPathTools,
+                                         reason: "Parser fast path") {
+                return parsed
+            }
         }
         let draft: Draft
         do {
@@ -354,15 +365,26 @@ public struct ModelDecider: AssistantDeciding {
 
     // MARK: - Strict phone-command parser fallback
 
+    private static let fastPathTools: Set<String> = [
+        ToolName.timer, ToolName.music, ToolName.maps, ToolName.contact,
+        ToolName.shortcut, ToolName.message, ToolName.mail,
+    ]
+
     /// A strict parser match, run through the same offered-tool, memory and grounding checks as a
     /// model step. Labelled `.rules` so a benchmark never counts it as a model success.
     private func parsedAction(_ current: String, input: DecisionPrompt.Input, now: Date,
-                              detail: String? = nil) -> DecisionResult? {
+                              detail: String? = nil,
+                              allowedTools: Set<String>? = nil,
+                              reason overrideReason: String? = nil) -> DecisionResult? {
         guard let step = Self.explicitPhoneStep(current),
+              allowedTools.map({ $0.contains(step.tool) }) ?? true,
               let call = Self.validated(step, current: current, clauses: [current], evidence: current,
                                         offered: input.offered, now: now) else { return nil }
-        let reason = "Parser matched explicit \(call.tool) request"
-        return .init(decision: .act([call]), source: .rules(reason: detail.map { "\(reason) (\($0))" } ?? reason))
+        let reason = overrideReason ?? {
+            let base = "Parser matched explicit \(call.tool) request"
+            return detail.map { "\(base) (\($0))" } ?? base
+        }()
+        return .init(decision: .act([call]), source: .rules(reason: reason))
     }
 
     /// Only unambiguous command shapes: "directions to <place>", "text <name>: <body>",

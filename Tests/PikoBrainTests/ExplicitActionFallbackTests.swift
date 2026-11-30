@@ -17,7 +17,7 @@ struct ExplicitActionFallbackTests {
     private func decide(_ request: String, _ draft: ModelDecider.Draft,
                         tools: [ToolDescriptor]? = nil,
                         context: DecisionContext = .init()) async throws -> DecisionResult {
-        try await ModelDecider(generate: { _, _, _ in draft })
+        try await ModelDecider(generate: { _, _, _ in draft }, fastPath: false)
             .decide(request, context: context, tools: tools ?? self.tools, now: now)
     }
 
@@ -103,7 +103,7 @@ struct ExplicitActionFallbackTests {
 
         let failed = try await ModelDecider(generate: { _, _, _ in
             throw PikoError.brainUnavailable("modelNotReady")
-        }).decide("Remind me about it", context: .init(), tools: tools, now: now)
+        }, fastPath: false).decide("Remind me about it", context: .init(), tools: tools, now: now)
         #expect(failed.decision == .ask("What should I remind you about?"))
     }
 
@@ -414,10 +414,14 @@ struct ExplicitActionFallbackTests {
         let timedOut = ModelDecider(generate: { _, _, _ in
             try await Task.sleep(for: .seconds(5))
             return .init(kind: "answer", reply: "late", steps: [])
-        }, deadline: .milliseconds(20))
-        let failing = ModelDecider(generate: { _, _, _ in throw PikoError.brainUnavailable("modelNotReady") })
-        let invalid = ModelDecider(generate: { _, _, _ in .init(kind: "mystery", reply: "", steps: []) })
-        let unknown = ModelDecider(generate: { _, _, _ in .init(kind: "unknown", reply: "Not sure.", steps: []) })
+        }, deadline: .milliseconds(20), fastPath: false)
+        let failing = ModelDecider(generate: { _, _, _ in
+            throw PikoError.brainUnavailable("modelNotReady")
+        }, fastPath: false)
+        let invalid = ModelDecider(generate: { _, _, _ in .init(kind: "mystery", reply: "", steps: []) },
+                                   fastPath: false)
+        let unknown = ModelDecider(generate: { _, _, _ in .init(kind: "unknown", reply: "Not sure.", steps: []) },
+                                   fastPath: false)
         for decider in [timedOut, failing, invalid, unknown] {
             let result = try await decider.decide("Play Deep Focus", context: .init(), tools: tools, now: now)
             guard case .act(let plan) = result.decision else { Issue.record("no parser act: \(result)"); continue }
@@ -437,7 +441,7 @@ struct ExplicitActionFallbackTests {
     @Test func generationFailureUsesParserForExplicitPhoneAction() async throws {
         let result = try await ModelDecider(generate: { _, _, _ in
             throw PikoError.brainUnavailable("modelNotReady")
-        }).decide("Directions to Bengaluru Airport", context: .init(), tools: tools, now: now)
+        }, fastPath: false).decide("Directions to Bengaluru Airport", context: .init(), tools: tools, now: now)
         guard case .act(let calls) = result.decision else { Issue.record("expected maps act"); return }
         #expect(calls.map(\.tool) == [ToolName.maps])
         #expect(calls.map(\.text) == ["directions to Bengaluru Airport"])

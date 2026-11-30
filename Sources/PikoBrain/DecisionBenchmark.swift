@@ -173,13 +173,15 @@ public enum DecisionBenchmark {
     /// Runs one prompt through `DevelopmentDecisionProbe` with the benchmark descriptors and
     /// times the full generate + validate + dry-run path.
     public static func evaluate(_ prompt: Prompt, now: Date = .now,
+                                fastPath: Bool = false,
                                 generate: @escaping ModelDecider.Generate) async throws -> Record {
         let clock = ContinuousClock()
         let start = clock.now
         let score: Score
         do {
             let report = try await DevelopmentDecisionProbe.run(prompt.text, descriptors: descriptors,
-                                                                now: now, generate: generate)
+                                                                now: now, fastPath: fastPath,
+                                                                generate: generate)
             score = Self.score(prompt, result: report.decision)
         } catch is CancellationError {
             throw CancellationError()

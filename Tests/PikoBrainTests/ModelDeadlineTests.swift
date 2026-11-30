@@ -31,7 +31,7 @@ struct ModelDeadlineTests {
     private func decide(_ request: String, generate: @escaping ModelDecider.Generate = slow,
                         deadline: Duration = short,
                         context: DecisionContext = .init()) async throws -> DecisionResult {
-        try await ModelDecider(generate: generate, deadline: deadline)
+        try await ModelDecider(generate: generate, deadline: deadline, fastPath: false)
             .decide(request, context: context, tools: tools, now: now)
     }
 
