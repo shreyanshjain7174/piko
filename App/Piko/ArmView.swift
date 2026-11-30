@@ -2276,10 +2276,14 @@ struct ArmView: View {
                     } label: {
                         Label(copiedText == model.text ? "Copied" : "Copy",
                               systemImage: copiedText == model.text ? "checkmark" : "doc.on.doc")
+                            .lineLimit(1)
+                            .fixedSize()
                     }
                     .buttonStyle(.pikoQuiet)
                     ShareLink(item: model.text) {
                         Label("Share", systemImage: "square.and.arrow.up")
+                            .lineLimit(1)
+                            .fixedSize()
                     }
                     .buttonStyle(.pikoQuiet)
                     Spacer(minLength: 0)
