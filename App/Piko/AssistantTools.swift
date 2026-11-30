@@ -56,7 +56,8 @@ private struct ReminderTool: PikoTool {
 
     func run(_ call: ToolCall) async throws -> String {
         try await writer.add([DumpItem(kind: .reminder, text: call.text, due: call.when)])
-        return "Reminder added: \(call.text)"
+        guard let due = call.when else { return "Reminder added: \(call.text)" }
+        return "Reminder added: \(call.text), \(Conversation.datePhrase(due, timeKnown: call.timeKnown, now: .now))"
     }
 }
 
@@ -74,7 +75,7 @@ private struct CalendarTool: PikoTool {
         event.endDate = start.addingTimeInterval(3_600)
         event.calendar = store.defaultCalendarForNewEvents
         try store.save(event, span: .thisEvent, commit: true)
-        return "Added to calendar: \(call.text)"
+        return "Added to calendar: \(call.text), \(Conversation.datePhrase(start, timeKnown: true, now: .now))"
     }
 }
 

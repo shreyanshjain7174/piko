@@ -252,13 +252,13 @@ public struct Conversation: Sendable {
         return ListFormatter.localizedString(byJoining: parts)
     }
 
-    static func datePhrase(_ date: Date, timeKnown: Bool, now: Date) -> String {
+    public static func datePhrase(_ date: Date, timeKnown: Bool, now: Date) -> String {
         let day = dayPhrase(date, now: now)
         guard timeKnown else { return day }
         return "\(day) at \(date.formatted(date: .omitted, time: .shortened))"
     }
 
-    static func dayPhrase(_ date: Date, now: Date) -> String {
+    public static func dayPhrase(_ date: Date, now: Date) -> String {
         let calendar = Calendar.current
         if calendar.isDate(date, inSameDayAs: now) { return "today" }
         let days = calendar.dateComponents([.day], from: calendar.startOfDay(for: now),
