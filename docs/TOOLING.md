@@ -54,7 +54,7 @@ scripts/device/iphone type "Set a 10 minute timer"
 
 Mirroring only connects while the iPhone is locked and nearby. While it runs, `devicectl` cannot
 launch apps (the phone counts as locked), so launch through `iphone launch` instead. A text field
-needs a press, not a click, which `iphone tap` does (150 ms). Mirroring scrolls with the wheel, not
+needs a press, not a click, which `iphone tap` does (100 ms; longer can open an icon's long-press menu). Mirroring scrolls with the wheel, not
 drags: use `iphone scroll 500` (positive moves down the page). Mirroring shows no Dynamic Island, so
 check Live Activities with `devicectl device capture screenshot` while the phone is unlocked.
 

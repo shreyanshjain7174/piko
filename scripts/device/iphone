@@ -19,7 +19,7 @@ case "$cmd" in
   open)   open -a "iPhone Mirroring"; sleep 4; focus; window; echo "window $WID at $WX,$WY size ${WW}x${WH}" ;;
   size)   window; echo "${WW} ${WH}" ;;
   shot)   focus; window; out="${1:-/tmp/iphone.png}"; screencapture -x -o -l "$WID" "$out"; echo "$out ${WW}x${WH}pt" ;;
-  tap)    focus; window; p=$(to_screen "$1" "$2"); cliclick "dd:$p" "w:150" "du:$p" ;;  # a plain click is too fast for Mirroring
+  tap)    focus; window; p=$(to_screen "$1" "$2"); cliclick "dd:$p" "w:100" "du:$p" ;;  # a plain click is too fast for Mirroring; 150 ms can turn into a long-press
   hold)   focus; window; p=$(to_screen "$1" "$2"); cliclick "dd:$p" "w:${3:-800}" "du:$p" ;;
   swipe)  focus; window; a=$(to_screen "$1" "$2"); b=$(to_screen "$3" "$4")
           cliclick "dd:$a" "w:60" "m:$(python3 -c "import sys;a=list(map(int,sys.argv[1].split(',')));b=list(map(int,sys.argv[2].split(',')));print(f'{(a[0]+b[0])//2},{(a[1]+b[1])//2}')" "$a" "$b")" "w:40" "m:$b" "w:60" "du:$b" ;;
@@ -33,8 +33,8 @@ case "$cmd" in
             return) cliclick "kp:return" ;; esc) cliclick "kp:esc" ;; delete) cliclick "kp:delete" ;;
             *) echo "keys: home switcher spotlight return esc delete" >&2; exit 2 ;;
           esac ;;
-  launch) # open an app by name through Spotlight
-          "$0" key spotlight; sleep 0.8; "$0" type "$*"; sleep 1; "$0" key return ;;
+  launch) # open an app by name through Spotlight; Return does not open the top hit, so tap it
+          "$0" key spotlight; sleep 0.8; "$0" type "$*"; sleep 1.2; "$0" tap 62 177 ;;
   *) cat <<USAGE
 iphone open | size | shot [out.png] | tap X Y | hold X Y [ms] | swipe X1 Y1 X2 Y2 | scroll DY [X Y]
        | type TEXT | key home|switcher|spotlight|return|esc|delete | launch APP NAME
