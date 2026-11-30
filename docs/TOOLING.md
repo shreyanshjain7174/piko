@@ -38,6 +38,25 @@ Use it when Xcode's built-in server does not cover what you need — booting a s
 installing to a device, driving the UI. Running both is fine; give them distinct names so tool
 calls stay unambiguous.
 
+### Driving a real iPhone: `scripts/device/iphone`
+
+XcodeBuildMCP and the Xcode MCP drive simulators. For the physical phone, `scripts/device/iphone`
+works through macOS iPhone Mirroring: it takes screenshots and sends taps, swipes, typing and
+Home / Spotlight shortcuts. It needs no code signing and no WebDriverAgent.
+
+```bash
+scripts/device/iphone open                 # start Mirroring, print the phone window
+scripts/device/iphone launch Piko          # open an app through Spotlight
+scripts/device/iphone shot /tmp/p.png      # screenshot, 2 px per point
+scripts/device/iphone tap 135 532          # coordinates are phone points from the top-left
+scripts/device/iphone type "Set a 10 minute timer"
+```
+
+Mirroring only connects while the iPhone is locked and nearby. While it runs, `devicectl` cannot
+launch apps (the phone counts as locked), so launch through `iphone launch` instead. A text field
+needs `iphone hold X Y 120` the first time to take focus. Mirroring shows no Dynamic Island, so
+check Live Activities with `devicectl device capture screenshot` while the phone is unlocked.
+
 ## 3. Apple documentation MCP
 
 Keeps the agent from inventing API signatures — the single biggest failure mode when writing

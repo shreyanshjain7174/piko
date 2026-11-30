@@ -1,0 +1,39 @@
+#!/bin/bash
+# Drive a real iPhone through macOS iPhone Mirroring.
+# Needs: iPhone locked and nearby (Mirroring requirement), Screen Recording and Accessibility for this terminal, cliclick.
+# Coordinates are in the phone's own points: (0,0) top-left, width x height as printed by `iphone size`.
+set -euo pipefail
+HERE="$(cd "$(dirname "$0")" && pwd)"
+BIN="/tmp/piko-mirror-window"
+[ -x "$BIN" ] && [ "$BIN" -nt "$HERE/mirror-window.swift" ] || swiftc -O -o "$BIN" "$HERE/mirror-window.swift" 2>/dev/null
+
+focus() { osascript -e 'tell application "iPhone Mirroring" to activate' >/dev/null; sleep 0.3; }
+window() { read -r WID WX WY WW WH < <("$BIN"); }
+to_screen() { # phone point -> screen point
+  python3 -c "import sys; x,y,wx,wy=map(float,sys.argv[1:]); print(f'{round(wx+x)},{round(wy+y)}')" "$1" "$2" "$WX" "$WY"; }
+
+cmd="${1:-help}"; shift || true
+case "$cmd" in
+  open)   open -a "iPhone Mirroring"; sleep 4; focus; window; echo "window $WID at $WX,$WY size ${WW}x${WH}" ;;
+  size)   window; echo "${WW} ${WH}" ;;
+  shot)   focus; window; out="${1:-/tmp/iphone.png}"; screencapture -x -o -l "$WID" "$out"; echo "$out ${WW}x${WH}pt" ;;
+  tap)    focus; window; cliclick "c:$(to_screen "$1" "$2")" ;;
+  hold)   focus; window; p=$(to_screen "$1" "$2"); cliclick "dd:$p" "w:${3:-800}" "du:$p" ;;
+  swipe)  focus; window; a=$(to_screen "$1" "$2"); b=$(to_screen "$3" "$4")
+          cliclick "dd:$a" "w:50" "m:$b" "w:50" "du:$b" ;;
+  type)   focus; cliclick "t:$*" ;;
+  key)    focus; case "${1:-}" in
+            home) osascript -e 'tell application "System Events" to keystroke "1" using command down' ;;
+            switcher) osascript -e 'tell application "System Events" to keystroke "2" using command down' ;;
+            spotlight) osascript -e 'tell application "System Events" to keystroke "3" using command down' ;;
+            return) cliclick "kp:return" ;; esc) cliclick "kp:esc" ;; delete) cliclick "kp:delete" ;;
+            *) echo "keys: home switcher spotlight return esc delete" >&2; exit 2 ;;
+          esac ;;
+  launch) # open an app by name through Spotlight
+          "$0" key spotlight; sleep 0.8; "$0" type "$*"; sleep 1; "$0" key return ;;
+  *) cat <<USAGE
+iphone open | size | shot [out.png] | tap X Y | hold X Y [ms] | swipe X1 Y1 X2 Y2
+       | type TEXT | key home|switcher|spotlight|return|esc|delete | launch APP NAME
+USAGE
+  ;;
+esac
