@@ -259,6 +259,29 @@ struct ParserFastPathTests {
         }
     }
 
+    @Test func looseMapsLeadsConfirmFirstWhenModelIsUnsureOrFails() async throws {
+        struct Boom: Error {}
+        let unsure = ModelDecider(generate: { _, _, _ in
+            .init(kind: "unknown", reply: "Not sure.", steps: [])
+        })
+        let failing = ModelDecider(generate: { _, _, _ in throw Boom() })
+        for decider in [unsure, failing] {
+            for phrase in ["Take me to church", "Navigate to settings"] {
+                let result = try await decider.decide(phrase, context: .init(), tools: tools, now: now)
+                guard case .act(let calls) = result.decision else {
+                    Issue.record("Expected a maps act for \(phrase), got \(result.decision)")
+                    continue
+                }
+                #expect(calls.map(\.tool) == [ToolName.maps])
+                #expect(result.requiresExplicitConfirmation, "\(phrase) must be read back before Maps opens")
+            }
+        }
+        // A clear "directions to" command keeps grants when the model fails.
+        let clear = try await failing.decide("Directions to Bengaluru Airport", context: .init(),
+                                             tools: tools, now: now)
+        #expect(!clear.requiresExplicitConfirmation)
+    }
+
     @Test func musicCommandsAlwaysCallModel() async throws {
         let focusCounter = GenerateCounter()
         let focus = try await ModelDecider(generate: { _, prompt, _ in

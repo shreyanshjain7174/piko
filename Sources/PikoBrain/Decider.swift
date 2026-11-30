@@ -83,7 +83,9 @@ public struct ModelDecider: AssistantDeciding {
             let reason = Self.failureReason(error)
             if context.pendingClarification == nil {
                 if let ask = Self.pronounOnlyAsk(current, offered: input.offered, now: now) { return ask }
-                if let parsed = parsedAction(current, input: input, now: now, detail: reason) { return parsed }
+                if let parsed = parsedAction(current, input: input, now: now, detail: reason) {
+                    return Self.confirmingLooseLead(parsed, current: current, offered: input.offered)
+                }
             }
             return try await ruleFallback(current, input: input, now: now, reason: reason)
         }
@@ -107,7 +109,7 @@ public struct ModelDecider: AssistantDeciding {
                     // back even for a granted tool. A timeout, failure or invalid draft keeps grants.
                     return Self.confirmingFirst(parsed, offered: input.offered)
                 case .unknown where result.source == .model || invalid:
-                    return parsed
+                    return Self.confirmingLooseLead(parsed, current: current, offered: input.offered)
                 case .act, .unknown:
                     return result
                 }
@@ -588,6 +590,16 @@ public struct ModelDecider: AssistantDeciding {
 
     private static func normalizedCommand(_ request: String) -> String {
         strippedWrappers(request).lowercased()
+    }
+
+    /// "Take me to church" or "Navigate to settings" may not be directions at all, so a parse from
+    /// a lead outside the fast-path set is read back before Maps opens, whatever the grants.
+    private static func confirmingLooseLead(_ result: DecisionResult, current: String,
+                                            offered: [ToolDescriptor]) -> DecisionResult {
+        let lowered = strippedWrappers(current).lowercased()
+        let loose = fallbackMapsLeads.contains(where: lowered.hasPrefix)
+            && !fastPathMapsLeads.contains(where: lowered.hasPrefix)
+        return loose ? confirmingFirst(result, offered: offered) : result
     }
 
     /// An act that overrode a model reply: `Conversation` reads it back whatever the grants. A plan
