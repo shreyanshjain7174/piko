@@ -5,7 +5,9 @@
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 BIN="/tmp/piko-mirror-window"
+SCROLL="/tmp/piko-mirror-scroll"
 [ -x "$BIN" ] && [ "$BIN" -nt "$HERE/mirror-window.swift" ] || swiftc -O -o "$BIN" "$HERE/mirror-window.swift" 2>/dev/null
+[ -x "$SCROLL" ] && [ "$SCROLL" -nt "$HERE/mirror-scroll.swift" ] || swiftc -O -o "$SCROLL" "$HERE/mirror-scroll.swift" 2>/dev/null
 
 focus() { osascript -e 'tell application "iPhone Mirroring" to activate' >/dev/null; sleep 0.3; }
 window() { read -r WID WX WY WW WH < <("$BIN"); }
@@ -17,10 +19,12 @@ case "$cmd" in
   open)   open -a "iPhone Mirroring"; sleep 4; focus; window; echo "window $WID at $WX,$WY size ${WW}x${WH}" ;;
   size)   window; echo "${WW} ${WH}" ;;
   shot)   focus; window; out="${1:-/tmp/iphone.png}"; screencapture -x -o -l "$WID" "$out"; echo "$out ${WW}x${WH}pt" ;;
-  tap)    focus; window; cliclick "c:$(to_screen "$1" "$2")" ;;
+  tap)    focus; window; p=$(to_screen "$1" "$2"); cliclick "dd:$p" "w:150" "du:$p" ;;  # a plain click is too fast for Mirroring
   hold)   focus; window; p=$(to_screen "$1" "$2"); cliclick "dd:$p" "w:${3:-800}" "du:$p" ;;
   swipe)  focus; window; a=$(to_screen "$1" "$2"); b=$(to_screen "$3" "$4")
-          cliclick "dd:$a" "w:50" "m:$b" "w:50" "du:$b" ;;
+          cliclick "dd:$a" "w:60" "m:$(python3 -c "import sys;a=list(map(int,sys.argv[1].split(',')));b=list(map(int,sys.argv[2].split(',')));print(f'{(a[0]+b[0])//2},{(a[1]+b[1])//2}')" "$a" "$b")" "w:40" "m:$b" "w:60" "du:$b" ;;
+  scroll) # scroll DY [X Y]: positive DY moves down the page
+          focus; window; p=$(to_screen "${2:-$((WW / 2))}" "${3:-$((WH / 2))}"); "$SCROLL" "${p%,*}" "${p#*,}" "$1" ;;
   type)   focus; cliclick "t:$*" ;;
   key)    focus; case "${1:-}" in
             home) osascript -e 'tell application "System Events" to keystroke "1" using command down' ;;
@@ -32,7 +36,7 @@ case "$cmd" in
   launch) # open an app by name through Spotlight
           "$0" key spotlight; sleep 0.8; "$0" type "$*"; sleep 1; "$0" key return ;;
   *) cat <<USAGE
-iphone open | size | shot [out.png] | tap X Y | hold X Y [ms] | swipe X1 Y1 X2 Y2
+iphone open | size | shot [out.png] | tap X Y | hold X Y [ms] | swipe X1 Y1 X2 Y2 | scroll DY [X Y]
        | type TEXT | key home|switcher|spotlight|return|esc|delete | launch APP NAME
 USAGE
   ;;
