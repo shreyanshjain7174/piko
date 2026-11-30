@@ -38,25 +38,37 @@ Use it when Xcode's built-in server does not cover what you need — booting a s
 installing to a device, driving the UI. Running both is fine; give them distinct names so tool
 calls stay unambiguous.
 
-### Driving a real iPhone: `scripts/device/iphone`
+### Driving a real iPhone: `scripts/device/iphone` and `iphone-mcp`
 
 XcodeBuildMCP and the Xcode MCP drive simulators. For the physical phone, `scripts/device/iphone`
-works through macOS iPhone Mirroring: it takes screenshots and sends taps, swipes, typing and
-Home / Spotlight shortcuts. It needs no code signing and no WebDriverAgent.
+works through macOS iPhone Mirroring: it takes screenshots, runs Vision OCR (`elements`), taps by
+coordinates or label (`tap-text`), and sends swipes, wheel scrolls, typing and Home / Spotlight
+shortcuts. It needs no code signing and no WebDriverAgent.
 
 ```bash
-scripts/device/iphone open                 # start Mirroring, print the phone window
-scripts/device/iphone launch Piko          # open an app through Spotlight
-scripts/device/iphone shot /tmp/p.png      # screenshot, 2 px per point
-scripts/device/iphone tap 135 532          # coordinates are phone points from the top-left
+scripts/device/iphone open                      # start Mirroring, print the phone window
+scripts/device/iphone launch Piko               # open an app through Spotlight
+scripts/device/iphone shot /tmp/p.png           # screenshot, 2 px per point
+scripts/device/iphone elements --json           # Vision OCR text with centre and box in phone points
+scripts/device/iphone tap-text "Settings"       # find visible text and tap its centre (--nth N if ambiguous)
+scripts/device/iphone tap 135 532               # coordinates are phone points from the top-left
 scripts/device/iphone type "Set a 10 minute timer"
 ```
 
-Mirroring only connects while the iPhone is locked and nearby. While it runs, `devicectl` cannot
-launch apps (the phone counts as locked), so launch through `iphone launch` instead. A text field
-needs a press, not a click, which `iphone tap` does (100 ms; longer can open an icon's long-press menu). Mirroring scrolls with the wheel, not
-drags: use `iphone scroll 500` (positive moves down the page). Mirroring shows no Dynamic Island, so
-check Live Activities with `devicectl device capture screenshot` while the phone is unlocked.
+For agent harnesses, `scripts/device/iphone-mcp` exposes the CLI as a dependency-free Python 3
+stdio MCP server registered as `iphone` in `.mcp.json` (`iphone_open`, `iphone_screenshot`,
+`iphone_elements`, `iphone_tap`, `iphone_tap_text`, `iphone_type`, `iphone_scroll`,
+`iphone_swipe`, `iphone_key`, `iphone_launch`). Screenshots returned over MCP are downscaled to
+at most 800 px tall with `sips` while coordinates stay in phone points. Usage guidance lives in
+`.agents/skills/iphone-use/SKILL.md`.
+
+Mirroring only connects while the iPhone is locked and nearby. `devicectl` launch works during
+Mirroring, and `iphone launch` also opens apps through Spotlight. A text field needs a press, not
+a click, which `iphone tap` does (100 ms; avoid long-press on icons, which opens the Delete App
+menu). Mirroring scrolls with the wheel, not drags: use `iphone scroll 500` (positive moves down
+the page). System alerts need taps on the lower half of a button. Mirroring shows no Dynamic
+Island, so check Live Activities with `devicectl device capture screenshot` while the phone is
+unlocked.
 
 ## 3. Apple documentation MCP
 

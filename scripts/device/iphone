@@ -6,8 +6,10 @@ set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 BIN="/tmp/piko-mirror-window"
 SCROLL="/tmp/piko-mirror-scroll"
+ELEMENTS="/tmp/piko-mirror-elements"
 [ -x "$BIN" ] && [ "$BIN" -nt "$HERE/mirror-window.swift" ] || swiftc -O -o "$BIN" "$HERE/mirror-window.swift" 2>/dev/null
 [ -x "$SCROLL" ] && [ "$SCROLL" -nt "$HERE/mirror-scroll.swift" ] || swiftc -O -o "$SCROLL" "$HERE/mirror-scroll.swift" 2>/dev/null
+[ -x "$ELEMENTS" ] && [ "$ELEMENTS" -nt "$HERE/mirror-elements.swift" ] || swiftc -O -o "$ELEMENTS" "$HERE/mirror-elements.swift" 2>/dev/null
 
 focus() { osascript -e 'tell application "iPhone Mirroring" to activate' >/dev/null; sleep 0.3; }
 window() { read -r WID WX WY WW WH < <("$BIN"); }
@@ -18,7 +20,7 @@ cmd="${1:-help}"; shift || true
 case "$cmd" in
   open)   open -a "iPhone Mirroring"; sleep 4; focus; window; echo "window $WID at $WX,$WY size ${WW}x${WH}" ;;
   size)   window; echo "${WW} ${WH}" ;;
-  shot)   focus; window; out="${1:-/tmp/iphone.png}"; screencapture -x -o -l "$WID" "$out"; echo "$out ${WW}x${WH}pt" ;;
+  shot)   window; focus; window; out="${1:-/tmp/iphone.png}"; screencapture -x -o -l "$WID" "$out"; echo "$out ${WW}x${WH}pt" ;;
   tap)    focus; window; p=$(to_screen "$1" "$2"); cliclick "dd:$p" "w:100" "du:$p" ;;  # a plain click is too fast for Mirroring; 150 ms can turn into a long-press
   hold)   focus; window; p=$(to_screen "$1" "$2"); cliclick "dd:$p" "w:${3:-800}" "du:$p" ;;
   swipe)  focus; window; a=$(to_screen "$1" "$2"); b=$(to_screen "$3" "$4")
@@ -35,8 +37,91 @@ case "$cmd" in
           esac ;;
   launch) # open an app by name through Spotlight; Return does not open the top hit, so tap it
           "$0" key spotlight; sleep 0.8; "$0" type "$*"; sleep 1.2; "$0" tap 62 177 ;;
+  elements)
+          has_image=0
+          for arg in "$@"; do
+            [ "$arg" = "--image" ] && has_image=1
+          done
+          if [ "$has_image" -eq 1 ]; then
+            "$ELEMENTS" "$@"
+          else
+            window; focus; window
+            tmp_dir="$(mktemp -d /tmp/piko-mirror.XXXXXX)"
+            trap 'rm -rf "$tmp_dir"' EXIT
+            screencapture -x -o -l "$WID" "$tmp_dir/shot.png"
+            "$ELEMENTS" --image "$tmp_dir/shot.png" --width "$WW" --height "$WH" "$@"
+          fi ;;
+  tap-text)
+          query=""
+          nth=""
+          while [ "$#" -gt 0 ]; do
+            case "$1" in
+              --nth)
+                shift
+                [ "$#" -gt 0 ] || { echo "usage: iphone tap-text TEXT [--nth N]" >&2; exit 2; }
+                nth="$1" ;;
+              --nth=*)
+                nth="${1#--nth=}" ;;
+              -*)
+                echo "unknown option: $1" >&2; exit 2 ;;
+              *)
+                if [ -z "$query" ]; then query="$1"; else query="$query $1"; fi ;;
+            esac
+            shift
+          done
+          [ -n "$query" ] || { echo "usage: iphone tap-text TEXT [--nth N]" >&2; exit 2; }
+          if [ -n "$nth" ] && ! [[ "$nth" =~ ^[1-9][0-9]*$ ]]; then
+            echo "--nth must be a positive integer (1-based), got: $nth" >&2; exit 2
+          fi
+          window; focus; window
+          tmp_dir="$(mktemp -d /tmp/piko-mirror.XXXXXX)"
+          trap 'rm -rf "$tmp_dir"' EXIT
+          screencapture -x -o -l "$WID" "$tmp_dir/shot.png"
+          elems_json="$("$ELEMENTS" --image "$tmp_dir/shot.png" --width "$WW" --height "$WH" --json)"
+          hit="$(python3 -c '
+import json, sys
+
+query = sys.argv[1]
+nth_raw = sys.argv[2]
+nth = int(nth_raw) if nth_raw else None
+elements = json.load(sys.stdin)
+
+q = query.strip().casefold()
+exact = [e for e in elements if e["text"].strip().casefold() == q]
+matches = exact if exact else [e for e in elements if q in e["text"].strip().casefold()]
+
+def fmt(items):
+    if not items:
+        return "  (none)"
+    lines = []
+    for i, e in enumerate(items, 1):
+        lines.append("  {}: \"{}\" at ({}, {})".format(i, e["text"], e["x"], e["y"]))
+    return "\n".join(lines)
+
+if not matches:
+    sys.stderr.write("text not found: \"{}\"\nvisible elements:\n{}\n".format(query, fmt(elements)))
+    sys.exit(1)
+
+if nth is not None:
+    if nth < 1 or nth > len(matches):
+        sys.stderr.write("--nth {} out of range (1..{}) for \"{}\":\n{}\n".format(nth, len(matches), query, fmt(matches)))
+        sys.exit(1)
+    chosen = matches[nth - 1]
+elif len(matches) > 1:
+    sys.stderr.write("ambiguous text \"{}\" ({} matches; pass --nth 1..{}):\n{}\n".format(query, len(matches), len(matches), fmt(matches)))
+    sys.exit(1)
+else:
+    chosen = matches[0]
+
+print("{}\t{}\t{}".format(chosen["x"], chosen["y"], chosen["text"]))
+' "$query" "$nth" <<<"$elems_json")"
+          IFS=$'\t' read -r tx ty ttext <<<"$hit"
+          p=$(to_screen "$tx" "$ty")
+          cliclick "dd:$p" "w:100" "du:$p"
+          echo "tapped \"$ttext\" at $tx,$ty" ;;
   *) cat <<USAGE
-iphone open | size | shot [out.png] | tap X Y | hold X Y [ms] | swipe X1 Y1 X2 Y2 | scroll DY [X Y]
+iphone open | size | shot [out.png] | elements [--json] | tap X Y | tap-text TEXT [--nth N]
+       | hold X Y [ms] | swipe X1 Y1 X2 Y2 | scroll DY [X Y]
        | type TEXT | key home|switcher|spotlight|return|esc|delete | launch APP NAME
 USAGE
   ;;
