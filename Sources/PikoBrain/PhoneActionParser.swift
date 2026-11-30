@@ -239,10 +239,13 @@ public enum PhoneActionParser {
         options: .caseInsensitive
     )
 
-    public static func timer(from raw: String) -> TimerRequest? {
+    static func timerDurationCount(in raw: String) -> Int {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
+        guard !trimmed.isEmpty else { return 0 }
+        return timerDurations(in: trimmed).ranges.count
+    }
 
+    private static func timerDurations(in trimmed: String) -> (totalSeconds: TimeInterval, ranges: [Range<String.Index>]) {
         var totalSeconds: TimeInterval = 0
         var consumedRanges: [Range<String.Index>] = []
         let nsRange = NSRange(trimmed.startIndex..., in: trimmed)
@@ -273,6 +276,15 @@ public enum PhoneActionParser {
             totalSeconds += count * multiplier
             consumedRanges.append(fullRange)
         }
+
+        return (totalSeconds, consumedRanges)
+    }
+
+    public static func timer(from raw: String) -> TimerRequest? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+
+        let (totalSeconds, consumedRanges) = timerDurations(in: trimmed)
 
         let rounded = totalSeconds.rounded()
         guard rounded >= 1, rounded <= maxTimerSeconds else { return nil }

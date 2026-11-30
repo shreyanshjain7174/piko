@@ -172,24 +172,31 @@ struct DecisionModelWarmerTests {
         #expect(recorder.prewarmed.count == 1)
         #expect(recorder.created.count == 1)
 
-        // Consuming the prepared session does not bypass the 20 s prewarm throttle for the same instructions.
+        // Consuming the prepared session clears the waiting entry, so the next prewarm fires right away
+        // for back-to-back turns even inside the 20 s interval.
         let consumed = cache.takeOrCreateWithStatus(instructions: DecisionPrompt.instructions(for: .warm))
         #expect(consumed.reused)
         #expect(consumed.session.id == 1)
         let repeatAfterConsume = cache.prewarmWithOutcome(personality: .warm, tools: tools)
-        #expect(repeatAfterConsume == .skippedThrottled)
-        #expect(recorder.prewarmed.count == 1)
-
-        // At exactly 20 s, prewarm runs again and refreshes the prepared session.
-        current = origin.advanced(by: .seconds(20))
-        let warmedAtTwenty = cache.prewarmWithOutcome(personality: .warm, tools: tools)
-        #expect(warmedAtTwenty == .fired)
+        #expect(repeatAfterConsume == .fired)
         #expect(recorder.prewarmed.count == 2)
         #expect(recorder.created.count == 2)
 
+        // While the freshly prepared session is still waiting, repeats inside 20 s are throttled again.
+        let repeatWhileFreshWaiting = cache.prewarmWithOutcome(personality: .warm, tools: tools)
+        #expect(repeatWhileFreshWaiting == .skippedThrottled)
+        #expect(recorder.prewarmed.count == 2)
+
+        // At 20 s after the second prewarm (t = 39.999 s), prewarm refreshes the waiting prepared session.
+        current = origin.advanced(by: .milliseconds(39_999))
+        let warmedAtTwenty = cache.prewarmWithOutcome(personality: .warm, tools: tools)
+        #expect(warmedAtTwenty == .fired)
+        #expect(recorder.prewarmed.count == 3)
+        #expect(recorder.created.count == 3)
+
         let next = cache.takeOrCreateWithStatus(instructions: DecisionPrompt.instructions(for: .warm))
         #expect(next.reused)
-        #expect(next.session.id == 2)
+        #expect(next.session.id == 3)
     }
 
     @Test func changingInstructionsWithinThrottleWindowRewarmsImmediatelyAndReplacesPreparedSession() {
@@ -278,7 +285,23 @@ struct DecisionModelWarmerTests {
         #expect(recorder.created.count == 1)
         #expect(recorder.prewarmed.count == 1)
 
-        let afterUnavailable = cache.takeOrCreate(instructions: DecisionPrompt.instructions(for: .warm))
-        #expect(afterUnavailable.id == 2)
+        let afterUnavailable = cache.takeOrCreateWithStatus(instructions: DecisionPrompt.instructions(for: .warm))
+        #expect(!afterUnavailable.reused)
+        #expect(afterUnavailable.session.id == 2)
+    }
+
+    @Test func assistantDecidingReportsOnDeviceModelUsageViaProtocol() {
+        struct StubDecider: AssistantDeciding {
+            func decide(_ request: String, context: DecisionContext, tools: [ToolDescriptor],
+                        now: Date) async throws -> DecisionResult {
+                .init(decision: .unknown("stub"), source: .rules(reason: "stub"))
+            }
+        }
+        let stub: any AssistantDeciding = StubDecider()
+        let model: any AssistantDeciding = ModelDecider(generate: { _, _, _ in
+            .init(kind: "unknown", reply: "stub", steps: [])
+        })
+        #expect(!stub.usesOnDeviceModel)
+        #expect(model.usesOnDeviceModel)
     }
 }

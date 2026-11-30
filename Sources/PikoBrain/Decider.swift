@@ -3,12 +3,18 @@ import PikoKit
 
 /// One on-device decision, injectable at the app boundary for isolated native tests.
 public protocol AssistantDeciding: Sendable {
+    var usesOnDeviceModel: Bool { get }
     func decide(_ request: String, context: DecisionContext, tools: [ToolDescriptor],
                 now: Date) async throws -> DecisionResult
 }
 
+public extension AssistantDeciding {
+    var usesOnDeviceModel: Bool { false }
+}
+
 /// One structured model generation per decision. Never runs a tool, reads a store or approves an action.
 public struct ModelDecider: AssistantDeciding {
+    public var usesOnDeviceModel: Bool { true }
     public struct Draft: Sendable, Equatable {
         public let kind: String
         public let reply: String
@@ -58,7 +64,7 @@ public struct ModelDecider: AssistantDeciding {
             if let ask = Self.pronounOnlyAsk(current, offered: input.offered, now: now) { return ask }
             if let parsed = parsedAction(current, input: input, now: now,
                                          allowedTools: Self.fastPathTools,
-                                         singleClauseOnly: true,
+                                         fastPath: true,
                                          reason: "Parser fast path") {
                 return parsed
             }
@@ -373,6 +379,9 @@ public struct ModelDecider: AssistantDeciding {
 
     private static let colonBodyTools: Set<String> = [ToolName.message, ToolName.mail]
 
+    private static let fastPathMapsLeads = ["directions to ", "get directions to ", "get me directions to "]
+    private static let fallbackMapsLeads = fastPathMapsLeads + ["navigate to ", "take me to "]
+
     /// True when the command head (before any `:` message/email body) is a single clause, so
     /// multi-intent requests stay on the model instead of being truncated into one tool's text.
     private static func isSingleClause(_ request: String, tool: String) -> Bool {
@@ -381,21 +390,31 @@ public struct ModelDecider: AssistantDeciding {
         if colonBodyTools.contains(tool), let colon = stripped.firstIndex(of: ":") {
             head = String(stripped[..<colon])
         } else {
+            if (tool == ToolName.timer || tool == ToolName.maps), stripped.contains(":") {
+                return false
+            }
             head = stripped
         }
         let trimmed = head.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.contains(",") || trimmed.contains(";") || trimmed.dropLast().contains(".") {
             return false
         }
+        if tool == ToolName.timer, PhoneActionParser.timerDurationCount(in: trimmed) != 1 {
+            return false
+        }
         let words = trimmed.lowercased().split(whereSeparator: { !$0.isLetter }).joined(separator: " ")
-        if selfCorrections.contains(where: { " \(words) ".contains(" \($0) ") }) {
+        let padded = " \(words) "
+        if PlanRepair.clauseJoinWords.contains(where: { padded.contains(" \($0) ") }) {
+            return false
+        }
+        if selfCorrections.contains(where: { padded.contains(" \($0) ") }) {
             return false
         }
         return PlanRepair.clauses(head.lowercased()).count == 1
     }
 
     private static let selfCorrections = [
-        "no actually", "actually", "sorry", "i mean", "wait", "scratch that", "make that",
+        "no", "no actually", "actually", "sorry", "i mean", "wait", "scratch that", "make that",
     ]
 
     /// A strict parser match, run through the same offered-tool, memory and grounding checks as a
@@ -403,11 +422,11 @@ public struct ModelDecider: AssistantDeciding {
     private func parsedAction(_ current: String, input: DecisionPrompt.Input, now: Date,
                               detail: String? = nil,
                               allowedTools: Set<String>? = nil,
-                              singleClauseOnly: Bool = false,
+                              fastPath: Bool = false,
                               reason overrideReason: String? = nil) -> DecisionResult? {
-        guard let step = Self.explicitPhoneStep(current),
+        guard let step = Self.explicitPhoneStep(current, fastPath: fastPath),
               allowedTools.map({ $0.contains(step.tool) }) ?? true,
-              !singleClauseOnly || Self.isSingleClause(current, tool: step.tool),
+              !fastPath || Self.isSingleClause(current, tool: step.tool),
               let call = Self.validated(step, current: current, clauses: [current], evidence: current,
                                         offered: input.offered, now: now) else { return nil }
         let reason = overrideReason ?? {
@@ -420,7 +439,7 @@ public struct ModelDecider: AssistantDeciding {
     /// Only unambiguous command shapes: "directions to <place>", "text <name>: <body>",
     /// "email <name> [about <subject>]: <body>", "set a <n> minute timer", "play <x>",
     /// "look up <name> in contacts" and "run my <x> shortcut". Anything looser is left to the model.
-    private static func explicitPhoneStep(_ request: String) -> ModelPlanner.Draft? {
+    private static func explicitPhoneStep(_ request: String, fastPath: Bool = false) -> ModelPlanner.Draft? {
         let text = strippedWrappers(request)
         guard !text.isEmpty, text.unicodeScalars.count <= 240,
               !text.unicodeScalars.contains(where: { $0 == "\0" || CharacterSet.newlines.contains($0) })
@@ -430,8 +449,8 @@ public struct ModelDecider: AssistantDeciding {
         let command = text.trimmingCharacters(in: CharacterSet(charactersIn: ".! "))
         let commandLowered = command.lowercased()
 
-        if ["directions to ", "get directions to ", "get me directions to ", "navigate to ", "take me to "]
-            .contains(where: lowered.hasPrefix) {
+        let mapsLeads = fastPath ? Self.fastPathMapsLeads : Self.fallbackMapsLeads
+        if mapsLeads.contains(where: lowered.hasPrefix) {
             guard !text.contains("?"), let route = PhoneActionParser.maps(from: command), route.isDirections,
                   isContent(route.query) else { return nil }
             return .init(tool: ToolName.maps, text: "directions to \(route.query)", when: nil)

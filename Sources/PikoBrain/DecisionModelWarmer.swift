@@ -16,6 +16,7 @@ struct DecisionSessionCache<Session> {
     private struct Prepared {
         let instructions: String
         let session: Session
+        let warmedAt: ContinuousClock.Instant
     }
 
     private let minimumInterval: Duration
@@ -25,8 +26,6 @@ struct DecisionSessionCache<Session> {
     private let prewarmSession: (Session, String) -> Void
 
     private var prepared: Prepared?
-    private var lastPrewarmAt: ContinuousClock.Instant?
-    private var lastPrewarmedInstructions: String?
 
     init(
         minimumInterval: Duration = Self.defaultThrottleInterval,
@@ -47,15 +46,6 @@ struct DecisionSessionCache<Session> {
         prewarmWithOutcome(personality: personality, tools: tools) == .fired
     }
 
-    /// Creates and prewarms one session for `instructions` and `promptPrefix`, unless the
-    /// model is unavailable or the same instructions were already warmed within `minimumInterval`.
-    /// When instructions differ from the last prewarm, immediately re-warms and replaces any
-    /// old prepared session.
-    @discardableResult
-    mutating func prewarm(instructions: String, promptPrefix: String) -> Bool {
-        prewarmWithOutcome(instructions: instructions, promptPrefix: promptPrefix) == .fired
-    }
-
     mutating func prewarmWithOutcome(personality: PikoPersonality, tools: [ToolDescriptor]) -> DecisionPrewarmOutcome {
         prewarmWithOutcome(
             instructions: DecisionPrompt.instructions(for: personality),
@@ -63,31 +53,28 @@ struct DecisionSessionCache<Session> {
         )
     }
 
+    /// Creates and prewarms one session for `instructions` and `promptPrefix`, unless the
+    /// model is unavailable or a prepared session with the same instructions is still waiting
+    /// within `minimumInterval`. Once consumed or when instructions differ, re-warms immediately.
     mutating func prewarmWithOutcome(instructions: String, promptPrefix: String) -> DecisionPrewarmOutcome {
         guard isAvailable() else {
             prepared = nil
             return .skippedUnavailable
         }
         let current = now()
-        if let lastPrewarmAt,
-           lastPrewarmedInstructions == instructions,
-           lastPrewarmAt.duration(to: current) < minimumInterval {
+        if let prepared,
+           prepared.instructions == instructions,
+           prepared.warmedAt.duration(to: current) < minimumInterval {
             return .skippedThrottled
         }
         let session = makeSession(instructions)
         prewarmSession(session, promptPrefix)
-        prepared = Prepared(instructions: instructions, session: session)
-        lastPrewarmAt = current
-        lastPrewarmedInstructions = instructions
+        prepared = Prepared(instructions: instructions, session: session, warmedAt: current)
         return .fired
     }
 
     /// Returns the prepared session if its instructions match `instructions` exactly, once,
     /// then drops it. Otherwise drops any stale prepared session and creates a fresh one.
-    mutating func takeOrCreate(instructions: String) -> Session {
-        takeOrCreateWithStatus(instructions: instructions).session
-    }
-
     mutating func takeOrCreateWithStatus(instructions: String) -> (session: Session, reused: Bool) {
         let entry = prepared
         prepared = nil
@@ -127,9 +114,9 @@ public actor DecisionModelWarmer {
         )
     }
 
-    /// Prewarms one decision session for `personality` and `tools`, throttled to at most once
-    /// per 20 seconds for the same instructions. Re-warms immediately when instructions change,
-    /// and skips when the on-device model is unavailable.
+    /// Prewarms one decision session for `personality` and `tools`, skipping as throttled only
+    /// while a prepared session with the same instructions is still waiting within 20 seconds.
+    /// Re-warms immediately once consumed or when instructions change, and skips when unavailable.
     @discardableResult
     public func prewarm(personality: PikoPersonality, tools: [ToolDescriptor]) -> Bool {
         cache.prewarm(personality: personality, tools: tools)

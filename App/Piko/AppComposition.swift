@@ -238,7 +238,7 @@ final class AppComposition {
             #endif
             return
         }
-        guard decider is ModelDecider else {
+        guard decider.usesOnDeviceModel else {
             #if DEBUG
             Self.emitPrewarmLog("PIKO_PREWARM skipped reason=non_model_decider")
             #endif

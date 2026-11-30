@@ -41,7 +41,10 @@ struct ParserFastPathTests {
     @Test func clearPhoneCommandsActWithoutCallingModel() async throws {
         let cases: [(String, String, String)] = [
             ("Set a 10 minute timer for pasta", ToolName.timer, "10 minute timer for pasta"),
+            ("Set a 5 minute timer for piano", ToolName.timer, "5 minute timer for piano"),
             ("Directions to Bengaluru Airport", ToolName.maps, "directions to Bengaluru Airport"),
+            ("Directions to Athens", ToolName.maps, "directions to Athens"),
+            ("Directions to North Station", ToolName.maps, "directions to North Station"),
             ("Text Riya: running late", ToolName.message, "Riya: running late"),
             ("Text Riya: I'll be late and sorry", ToolName.message, "Riya: I'll be late and sorry"),
             ("Email Alex about Friday lunch: Are we still on?", ToolName.mail,
@@ -135,6 +138,56 @@ struct ParserFastPathTests {
         }
     }
 
+    @Test func chainedJoinWordsAndColonsInTimerOrMapsSkipFastPath() async throws {
+        let cases: [(String, [ModelPlanner.Draft])] = [
+            (
+                "Set a 5 minute timer for tea then text Sam: hi",
+                [
+                    .init(tool: ToolName.timer, text: "5 minute timer for tea", when: nil),
+                    .init(tool: ToolName.message, text: "Sam: hi", when: nil),
+                ]
+            ),
+            (
+                "Directions to the airport then text mom",
+                [
+                    .init(tool: ToolName.maps, text: "directions to the airport", when: nil),
+                    .init(tool: ToolName.message, text: "mom", when: nil),
+                ]
+            ),
+            (
+                "Set a 5 minute timer for tea also play Deep Focus",
+                [
+                    .init(tool: ToolName.timer, text: "5 minute timer for tea", when: nil),
+                    .init(tool: ToolName.music, text: "Deep Focus", when: nil),
+                ]
+            ),
+            (
+                "Directions to the airport plus remind me to pack",
+                [
+                    .init(tool: ToolName.maps, text: "directions to the airport", when: nil),
+                    .init(tool: ToolName.reminder, text: "pack", when: nil),
+                ]
+            ),
+            (
+                "Set a 5 minute timer for tea: green",
+                [.init(tool: ToolName.timer, text: "5 minute timer for tea", when: nil)]
+            ),
+            (
+                "Directions to the airport: terminal 2",
+                [.init(tool: ToolName.maps, text: "directions to the airport", when: nil)]
+            ),
+        ]
+        for (request, steps) in cases {
+            let counter = GenerateCounter()
+            let result = try await ModelDecider(generate: { _, prompt, _ in
+                await counter.record(prompt)
+                return .init(kind: "act", reply: "", steps: steps)
+            }).decide(request, context: .init(), tools: tools, now: now)
+            #expect(await counter.count == 1, "\(request) should call model")
+            #expect(result.source == .model, "\(request) should not take fast path")
+        }
+    }
+
     @Test func selfCorrectedRequestsSkipFastPathAndCallModel() async throws {
         let timerFix = "Set a 10 minute timer for pasta, no actually 15"
         let timerCounter = GenerateCounter()
@@ -147,6 +200,23 @@ struct ParserFastPathTests {
         #expect(await timerCounter.count == 1)
         #expect(timerResult.source == .model)
 
+        for (timerCase, expectedStep) in [
+            ("Set a 10 minute timer for pasta no 15 minutes", "15 minute timer for pasta"),
+            ("Set a 10 minute timer for pasta no 15", "15 minute timer for pasta"),
+            ("Set a 10 minute timer for pasta 15 minutes", "15 minute timer for pasta"),
+            ("Set a 10 minute timer for pasta half an hour", "half an hour timer for pasta"),
+        ] {
+            let counter = GenerateCounter()
+            let result = try await ModelDecider(generate: { _, prompt, _ in
+                await counter.record(prompt)
+                return .init(kind: "act", reply: "", steps: [
+                    .init(tool: ToolName.timer, text: expectedStep, when: nil),
+                ])
+            }).decide(timerCase, context: .init(), tools: tools, now: now)
+            #expect(await counter.count == 1, "\(timerCase) should call model")
+            #expect(result.source == .model, "\(timerCase) should not take fast path")
+        }
+
         let mapsFix = "Directions to the airport, I mean the station"
         let mapsCounter = GenerateCounter()
         let mapsResult = try await ModelDecider(generate: { _, prompt, _ in
@@ -157,6 +227,36 @@ struct ParserFastPathTests {
         }).decide(mapsFix, context: .init(), tools: tools, now: now)
         #expect(await mapsCounter.count == 1)
         #expect(mapsResult.source == .model)
+    }
+
+    @Test func takeMeToAndNavigateToSkipFastPathAndCallModel() async throws {
+        for phrase in ["Take me to church", "Navigate to settings"] {
+            let counter = GenerateCounter()
+            let result = try await ModelDecider(generate: { _, prompt, _ in
+                await counter.record(prompt)
+                return .init(kind: "answer", reply: "Not a maps request.", steps: [])
+            }).decide(phrase, context: .init(), tools: tools, now: now)
+            #expect(await counter.count == 1, "\(phrase) should call model")
+            #expect(result.source != .rules(reason: "Parser fast path"), "\(phrase) must not take fast path")
+            if case .act = result.decision {
+                #expect(result.requiresExplicitConfirmation, "\(phrase) post-model override must require confirmation")
+            }
+        }
+
+        let songCounter = GenerateCounter()
+        let songResult = try await ModelDecider(generate: { _, prompt, _ in
+            await songCounter.record(prompt)
+            return .init(kind: "act", reply: "", steps: [
+                .init(tool: ToolName.music, text: "Take me to church", when: nil),
+            ])
+        }).decide("Take me to church", context: .init(), tools: tools, now: now)
+        #expect(await songCounter.count == 1)
+        #expect(songResult.source == .model)
+        if case .act(let calls) = songResult.decision {
+            #expect(calls.map(\.tool) == [ToolName.music])
+        } else {
+            Issue.record("Expected music act for Take me to church, got \(songResult.decision)")
+        }
     }
 
     @Test func musicCommandsAlwaysCallModel() async throws {
