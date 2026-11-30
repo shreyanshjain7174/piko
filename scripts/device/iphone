@@ -4,30 +4,102 @@
 # Coordinates are in the phone's own points: (0,0) top-left, width x height as printed by `iphone size`.
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
-BIN="/tmp/piko-mirror-window"
-SCROLL="/tmp/piko-mirror-scroll"
-ELEMENTS="/tmp/piko-mirror-elements"
-[ -x "$BIN" ] && [ "$BIN" -nt "$HERE/mirror-window.swift" ] || swiftc -O -o "$BIN" "$HERE/mirror-window.swift" 2>/dev/null
-[ -x "$SCROLL" ] && [ "$SCROLL" -nt "$HERE/mirror-scroll.swift" ] || swiftc -O -o "$SCROLL" "$HERE/mirror-scroll.swift" 2>/dev/null
-[ -x "$ELEMENTS" ] && [ "$ELEMENTS" -nt "$HERE/mirror-elements.swift" ] || swiftc -O -o "$ELEMENTS" "$HERE/mirror-elements.swift" 2>/dev/null
+CACHE_DIR="${XDG_CACHE_HOME:-$HOME/Library/Caches}/piko-iphone"
+BIN="$CACHE_DIR/piko-mirror-window"
+SCROLL="$CACHE_DIR/piko-mirror-scroll"
+ELEMENTS="$CACHE_DIR/piko-mirror-elements"
+
+ensure_bin() {
+  local out="$1" src="$2" err tmp
+  if [ -x "$out" ] && [ "$out" -nt "$src" ]; then
+    return 0
+  fi
+  mkdir -p "$CACHE_DIR"
+  tmp="$out.$$"
+  if ! err="$(swiftc -O -o "$tmp" "$src" 2>&1)"; then
+    rm -f "$tmp"
+    printf 'swiftc failed for %s:\n%s\n' "$src" "$err" >&2
+    exit 1
+  fi
+  mv -f "$tmp" "$out"
+}
 
 focus() { osascript -e 'tell application "iPhone Mirroring" to activate' >/dev/null; sleep 0.3; }
-window() { read -r WID WX WY WW WH < <("$BIN"); }
-to_screen() { # phone point -> screen point
-  python3 -c "import sys; x,y,wx,wy=map(float,sys.argv[1:]); print(f'{round(wx+x)},{round(wy+y)}')" "$1" "$2" "$WX" "$WY"; }
+window() { ensure_bin "$BIN" "$HERE/mirror-window.swift"; read -r WID WX WY WW WH < <("$BIN"); }
+check_nonneg() { # fail fast before touching Mirroring if a point is non-numeric or negative
+  python3 -c '
+import math, sys
+try:
+    x, y = float(sys.argv[1]), float(sys.argv[2])
+except ValueError:
+    sys.stderr.write("invalid point ({}, {}): coordinates must be numbers\n".format(sys.argv[1], sys.argv[2]))
+    sys.exit(2)
+if not (math.isfinite(x) and math.isfinite(y)) or x < 0 or y < 0:
+    sys.stderr.write("point ({}, {}) outside phone window: coordinates must satisfy 0 <= x < width and 0 <= y < height\n".format(sys.argv[1], sys.argv[2]))
+    sys.exit(2)
+' "$1" "$2"
+}
+to_screen() { # phone point -> cliclick screen point (checks 0<=x<WW, 0<=y<WH; prefixes negatives with =)
+  python3 -c '
+import math, sys
+try:
+    x, y, wx, wy, ww, wh = map(float, sys.argv[1:])
+except ValueError:
+    sys.stderr.write("invalid coordinates: {}\n".format(" ".join(sys.argv[1:3])))
+    sys.exit(2)
+if not (math.isfinite(x) and math.isfinite(y)):
+    sys.stderr.write("point ({}, {}) is not finite\n".format(sys.argv[1], sys.argv[2]))
+    sys.exit(2)
+if x < 0 or x >= ww or y < 0 or y >= wh:
+    sys.stderr.write("point ({}, {}) outside phone window (0 <= x < {}, 0 <= y < {})\n".format(
+        sys.argv[1], sys.argv[2], int(ww), int(wh)))
+    sys.exit(2)
+sx = min(round(wx + x), int(wx) + int(ww) - 1)
+sy = min(round(wy + y), int(wy) + int(wh) - 1)
+fmt = lambda v: "={}".format(v) if v < 0 else str(v)
+print("{},{}".format(fmt(sx), fmt(sy)))
+' "$1" "$2" "$WX" "$WY" "$WW" "$WH"
+}
+midpoint() { # midpoint of two cliclick screen points, preserving = prefix for negatives
+  python3 -c '
+import sys
+parse = lambda s: [int(p.lstrip("=")) for p in s.split(",")]
+fmt = lambda v: "={}".format(v) if v < 0 else str(v)
+a, b = parse(sys.argv[1]), parse(sys.argv[2])
+print("{},{}".format(fmt((a[0] + b[0]) // 2), fmt((a[1] + b[1]) // 2)))
+' "$1" "$2"
+}
 
 cmd="${1:-help}"; shift || true
 case "$cmd" in
   open)   open -a "iPhone Mirroring"; sleep 4; focus; window; echo "window $WID at $WX,$WY size ${WW}x${WH}" ;;
   size)   window; echo "${WW} ${WH}" ;;
   shot)   window; focus; window; out="${1:-/tmp/iphone.png}"; screencapture -x -o -l "$WID" "$out"; echo "$out ${WW}x${WH}pt" ;;
-  tap)    focus; window; p=$(to_screen "$1" "$2"); cliclick "dd:$p" "w:100" "du:$p" ;;  # a plain click is too fast for Mirroring; 150 ms can turn into a long-press
-  hold)   focus; window; p=$(to_screen "$1" "$2"); cliclick "dd:$p" "w:${3:-800}" "du:$p" ;;
-  swipe)  focus; window; a=$(to_screen "$1" "$2"); b=$(to_screen "$3" "$4")
-          cliclick "dd:$a" "w:60" "m:$(python3 -c "import sys;a=list(map(int,sys.argv[1].split(',')));b=list(map(int,sys.argv[2].split(',')));print(f'{(a[0]+b[0])//2},{(a[1]+b[1])//2}')" "$a" "$b")" "w:40" "m:$b" "w:60" "du:$b" ;;
+  tap)    [ "$#" -ge 2 ] || { echo "usage: iphone tap X Y" >&2; exit 2; }
+          check_nonneg "$1" "$2"; window; p=$(to_screen "$1" "$2"); focus; window; p=$(to_screen "$1" "$2")
+          cliclick "dd:$p" "w:100" "du:$p" ;;  # a plain click is too fast for Mirroring; 150 ms can turn into a long-press
+  hold)   [ "$#" -ge 2 ] || { echo "usage: iphone hold X Y [ms]" >&2; exit 2; }
+          check_nonneg "$1" "$2"; window; p=$(to_screen "$1" "$2"); focus; window; p=$(to_screen "$1" "$2")
+          cliclick "dd:$p" "w:${3:-800}" "du:$p" ;;
+  swipe)  [ "$#" -ge 4 ] || { echo "usage: iphone swipe X1 Y1 X2 Y2" >&2; exit 2; }
+          check_nonneg "$1" "$2"; check_nonneg "$3" "$4"
+          window; a=$(to_screen "$1" "$2"); b=$(to_screen "$3" "$4")
+          focus; window; a=$(to_screen "$1" "$2"); b=$(to_screen "$3" "$4")
+          cliclick "dd:$a" "w:60" "m:$(midpoint "$a" "$b")" "w:40" "m:$b" "w:60" "du:$b" ;;
   scroll) # scroll DY [X Y]: positive DY moves down the page
-          focus; window; p=$(to_screen "${2:-$((WW / 2))}" "${3:-$((WH / 2))}"); "$SCROLL" "${p%,*}" "${p#*,}" "$1" ;;
-  type)   focus; cliclick "t:$*" ;;
+          [ "$#" -ge 1 ] || { echo "usage: iphone scroll DY [X Y]" >&2; exit 2; }
+          if [ "$#" -eq 2 ]; then echo "usage: iphone scroll DY [X Y]" >&2; exit 2; fi
+          if [ "$#" -ge 3 ]; then check_nonneg "$2" "$3"; fi
+          window
+          sx_in="${2:-$((WW / 2))}"; sy_in="${3:-$((WH / 2))}"
+          p=$(to_screen "$sx_in" "$sy_in")
+          focus; window
+          p=$(to_screen "$sx_in" "$sy_in")
+          ensure_bin "$SCROLL" "$HERE/mirror-scroll.swift"
+          sx="${p%,*}"; sy="${p#*,}"
+          "$SCROLL" "${sx#=}" "${sy#=}" "$1" ;;
+  type)   if [ "${1:-}" = "--" ]; then shift; fi
+          focus; cliclick "t:$*" ;;
   key)    focus; case "${1:-}" in
             home) osascript -e 'tell application "System Events" to keystroke "1" using command down' ;;
             switcher) osascript -e 'tell application "System Events" to keystroke "2" using command down' ;;
@@ -36,8 +108,9 @@ case "$cmd" in
             *) echo "keys: home switcher spotlight return esc delete" >&2; exit 2 ;;
           esac ;;
   launch) # open an app by name through Spotlight; Return does not open the top hit, so tap it
-          "$0" key spotlight; sleep 0.8; "$0" type "$*"; sleep 1.2; "$0" tap 62 177 ;;
+          "$0" key spotlight; sleep 0.8; "$0" type -- "$*"; sleep 1.2; "$0" tap 62 177 ;;
   elements)
+          ensure_bin "$ELEMENTS" "$HERE/mirror-elements.swift"
           has_image=0
           for arg in "$@"; do
             [ "$arg" = "--image" ] && has_image=1
@@ -54,41 +127,84 @@ case "$cmd" in
   tap-text)
           query=""
           nth=""
+          debug_image=""
+          debug_w=""
+          debug_h=""
           while [ "$#" -gt 0 ]; do
             case "$1" in
+              --)
+                shift
+                while [ "$#" -gt 0 ]; do
+                  if [ -z "$query" ]; then query="$1"; else query="$query $1"; fi
+                  shift
+                done
+                break ;;
               --nth)
                 shift
-                [ "$#" -gt 0 ] || { echo "usage: iphone tap-text TEXT [--nth N]" >&2; exit 2; }
+                [ "$#" -gt 0 ] || { echo "usage: iphone tap-text [--nth N] [--] TEXT" >&2; exit 2; }
                 nth="$1" ;;
               --nth=*)
                 nth="${1#--nth=}" ;;
+              --image)
+                shift
+                [ "$#" -gt 0 ] || { echo "missing value for --image" >&2; exit 2; }
+                debug_image="$1" ;;
+              --width)
+                shift
+                [ "$#" -gt 0 ] || { echo "missing value for --width" >&2; exit 2; }
+                debug_w="$1" ;;
+              --height)
+                shift
+                [ "$#" -gt 0 ] || { echo "missing value for --height" >&2; exit 2; }
+                debug_h="$1" ;;
               -*)
-                echo "unknown option: $1" >&2; exit 2 ;;
+                echo "unknown option: $1 (pass -- before text starting with '-')" >&2; exit 2 ;;
               *)
                 if [ -z "$query" ]; then query="$1"; else query="$query $1"; fi ;;
             esac
             shift
           done
-          [ -n "$query" ] || { echo "usage: iphone tap-text TEXT [--nth N]" >&2; exit 2; }
+          [ -n "$query" ] || { echo "usage: iphone tap-text [--nth N] [--] TEXT" >&2; exit 2; }
           if [ -n "$nth" ] && ! [[ "$nth" =~ ^[1-9][0-9]*$ ]]; then
             echo "--nth must be a positive integer (1-based), got: $nth" >&2; exit 2
           fi
-          window; focus; window
-          tmp_dir="$(mktemp -d /tmp/piko-mirror.XXXXXX)"
-          trap 'rm -rf "$tmp_dir"' EXIT
-          screencapture -x -o -l "$WID" "$tmp_dir/shot.png"
-          elems_json="$("$ELEMENTS" --image "$tmp_dir/shot.png" --width "$WW" --height "$WH" --json)"
+          ensure_bin "$ELEMENTS" "$HERE/mirror-elements.swift"
+          if [ -n "$debug_image" ]; then
+            el_args=(--image "$debug_image" --json)
+            [ -n "$debug_w" ] && el_args+=(--width "$debug_w")
+            [ -n "$debug_h" ] && el_args+=(--height "$debug_h")
+            elems_json="$("$ELEMENTS" "${el_args[@]}")"
+          else
+            window; focus; window
+            tmp_dir="$(mktemp -d /tmp/piko-mirror.XXXXXX)"
+            trap 'rm -rf "$tmp_dir"' EXIT
+            screencapture -x -o -l "$WID" "$tmp_dir/shot.png"
+            elems_json="$("$ELEMENTS" --image "$tmp_dir/shot.png" --width "$WW" --height "$WH" --json)"
+          fi
           hit="$(python3 -c '
-import json, sys
+import json, re, sys
 
 query = sys.argv[1]
 nth_raw = sys.argv[2]
 nth = int(nth_raw) if nth_raw else None
 elements = json.load(sys.stdin)
 
-q = query.strip().casefold()
+q_raw = query.strip()
+q = q_raw.casefold()
+
 exact = [e for e in elements if e["text"].strip().casefold() == q]
-matches = exact if exact else [e for e in elements if q in e["text"].strip().casefold()]
+if exact:
+    tier, matches = "exact", exact
+else:
+    left_b = r"(?<!\w)" if (q_raw and (q_raw[0].isalnum() or q_raw[0] == "_")) else r"(?<!\S)"
+    right_b = r"(?!\w)" if (q_raw and (q_raw[-1].isalnum() or q_raw[-1] == "_")) else r"(?!\S)"
+    pat = re.compile(left_b + re.escape(q_raw) + right_b, re.IGNORECASE)
+    boundary = [e for e in elements if pat.search(e["text"].strip())]
+    if boundary:
+        tier, matches = "boundary", boundary
+    else:
+        sub = [e for e in elements if q in e["text"].strip().casefold()]
+        tier, matches = "substring", sub
 
 def fmt(items):
     if not items:
@@ -107,8 +223,13 @@ if nth is not None:
         sys.stderr.write("--nth {} out of range (1..{}) for \"{}\":\n{}\n".format(nth, len(matches), query, fmt(matches)))
         sys.exit(1)
     chosen = matches[nth - 1]
+elif tier == "substring":
+    sys.stderr.write("ambiguous substring match for \"{}\" ({} candidate(s); pass --nth 1..{}):\n{}\n".format(
+        query, len(matches), len(matches), fmt(matches)))
+    sys.exit(1)
 elif len(matches) > 1:
-    sys.stderr.write("ambiguous text \"{}\" ({} matches; pass --nth 1..{}):\n{}\n".format(query, len(matches), len(matches), fmt(matches)))
+    sys.stderr.write("ambiguous text \"{}\" ({} matches; pass --nth 1..{}):\n{}\n".format(
+        query, len(matches), len(matches), fmt(matches)))
     sys.exit(1)
 else:
     chosen = matches[0]
@@ -116,13 +237,17 @@ else:
 print("{}\t{}\t{}".format(chosen["x"], chosen["y"], chosen["text"]))
 ' "$query" "$nth" <<<"$elems_json")"
           IFS=$'\t' read -r tx ty ttext <<<"$hit"
-          p=$(to_screen "$tx" "$ty")
-          cliclick "dd:$p" "w:100" "du:$p"
-          echo "tapped \"$ttext\" at $tx,$ty" ;;
+          if [ -n "$debug_image" ]; then
+            echo "matched \"$ttext\" at $tx,$ty (debug image)"
+          else
+            p=$(to_screen "$tx" "$ty")
+            cliclick "dd:$p" "w:100" "du:$p"
+            echo "tapped \"$ttext\" at $tx,$ty"
+          fi ;;
   *) cat <<USAGE
-iphone open | size | shot [out.png] | elements [--json] | tap X Y | tap-text TEXT [--nth N]
+iphone open | size | shot [out.png] | elements [--json] | tap X Y | tap-text [--nth N] [--] TEXT
        | hold X Y [ms] | swipe X1 Y1 X2 Y2 | scroll DY [X Y]
-       | type TEXT | key home|switcher|spotlight|return|esc|delete | launch APP NAME
+       | type [--] TEXT | key home|switcher|spotlight|return|esc|delete | launch APP NAME
 USAGE
   ;;
 esac

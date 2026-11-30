@@ -59,8 +59,9 @@ For agent harnesses, `scripts/device/iphone-mcp` exposes the CLI as a dependency
 stdio MCP server registered as `iphone` in `.mcp.json` (`iphone_open`, `iphone_screenshot`,
 `iphone_elements`, `iphone_tap`, `iphone_tap_text`, `iphone_type`, `iphone_scroll`,
 `iphone_swipe`, `iphone_key`, `iphone_launch`). Screenshots returned over MCP are downscaled to
-at most 800 px tall with `sips` while coordinates stay in phone points. Usage guidance lives in
-`.agents/skills/iphone-use/SKILL.md`.
+at most 800 px tall with `sips` while coordinates stay in phone points. The `.mcp.json` entry uses
+a relative path, so the server must start from the repo root or use an absolute path. Usage
+guidance lives in `.agents/skills/iphone-use/SKILL.md`.
 
 Mirroring only connects while the iPhone is locked and nearby. `devicectl` launch works during
 Mirroring, and `iphone launch` also opens apps through Spotlight. A text field needs a press, not

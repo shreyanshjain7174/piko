@@ -30,3 +30,4 @@ Coordinates are always phone points from the top-left of the Mirroring window, e
 - System alerts need taps on the lower half of a button.
 - Avoid long-press on Home Screen icons, which opens the Delete App menu.
 - Mirroring does not show the Dynamic Island. Check Live Activities on the unlocked phone with `devicectl device capture screenshot`.
+- The `.mcp.json` entry uses a relative path, so the MCP server must start from the repo root or be configured with an absolute path.
