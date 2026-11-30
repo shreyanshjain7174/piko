@@ -352,10 +352,14 @@ final class HomeViewModel: ObservableObject {
     }
 
     func setPersonality(_ personality: PikoPersonality) {
+        let previous = companionPreferences.personality
         var preferences = companionPreferences
         preferences.personality = personality
         saveCompanionPreferences(preferences)
         if greeting != nil { greeting = companionPreferences.personality.greeting }
+        if companionPreferences.personality != previous {
+            prewarmDecisionModel()
+        }
     }
 
     func prewarmDecisionModel() {
@@ -2206,7 +2210,7 @@ struct ArmView: View {
             .onChange(of: model.text) { _, _ in copiedText = nil }
             .onAppear {
                 isHomeVisible = true
-                if scenePhase == .active {
+                if scenePhase != .background {
                     model.prewarmDecisionModel()
                 }
             }

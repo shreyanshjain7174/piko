@@ -225,17 +225,52 @@ final class AppComposition {
                 await self?.liveActivityController.setTidying(isTidying)
             }
         }
-        captureCoordinator.onCaptureStarted = { [weak self] in
-            self?.prewarmDecisionModel(personality: .warm)
-        }
     }
 
-    /// Prewarms the on-device decision model when Piko is active in the foreground.
-    /// Never prewarms from the background; `DecisionModelWarmer` throttles to once per 20 s.
+    /// Prewarms the on-device decision model while Piko is in the foreground (`.active` or `.inactive`,
+    /// covering cold-launch hooks before UIKit flips to `.active`). Never prewarms from `.background`;
+    /// `DecisionModelWarmer` throttles repeated prewarms with the same instructions to once per 20 s.
     func prewarmDecisionModel(personality: PikoPersonality) {
-        guard isOnScreen, decider is ModelDecider else { return }
-        DecisionModelWarmer.prewarm(personality: personality, tools: harness.actionDescriptors)
+        let appState = UIApplication.shared.applicationState
+        guard appState == .active || appState == .inactive else {
+            #if DEBUG
+            Self.emitPrewarmLog("PIKO_PREWARM skipped reason=background")
+            #endif
+            return
+        }
+        guard decider is ModelDecider else {
+            #if DEBUG
+            Self.emitPrewarmLog("PIKO_PREWARM skipped reason=non_model_decider")
+            #endif
+            return
+        }
+        let tools = harness.actionDescriptors
+        #if DEBUG
+        let stateLabel = appState == .active ? "active" : "inactive"
+        Task {
+            let outcome = await DecisionModelWarmer.shared.prewarmWithOutcome(
+                personality: personality,
+                tools: tools
+            )
+            switch outcome {
+            case .fired:
+                Self.emitPrewarmLog("PIKO_PREWARM fired reason=foreground_\(stateLabel)")
+            case .skippedUnavailable:
+                Self.emitPrewarmLog("PIKO_PREWARM skipped reason=model_unavailable")
+            case .skippedThrottled:
+                Self.emitPrewarmLog("PIKO_PREWARM skipped reason=throttled")
+            }
+        }
+        #else
+        DecisionModelWarmer.prewarm(personality: personality, tools: tools)
+        #endif
     }
+
+    #if DEBUG
+    private nonisolated static func emitPrewarmLog(_ line: String) {
+        FileHandle.standardOutput.write(Data((line + "\n").utf8))
+    }
+    #endif
 
     static func historyURL() throws -> URL {
         var appSupportURL = try FileManager.default.url(

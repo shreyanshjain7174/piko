@@ -1,6 +1,13 @@
 import Foundation
 import PikoKit
 
+/// Outcome of an attempt to prewarm the on-device decision session.
+public enum DecisionPrewarmOutcome: Equatable, Sendable {
+    case fired
+    case skippedUnavailable
+    case skippedThrottled
+}
+
 /// Pure reuse-and-throttle state for a single prewarmed decision session.
 /// Kept platform-independent so unit tests exercise it directly on macOS and iOS.
 struct DecisionSessionCache<Session> {
@@ -19,6 +26,7 @@ struct DecisionSessionCache<Session> {
 
     private var prepared: Prepared?
     private var lastPrewarmAt: ContinuousClock.Instant?
+    private var lastPrewarmedInstructions: String?
 
     init(
         minimumInterval: Duration = Self.defaultThrottleInterval,
@@ -36,40 +44,57 @@ struct DecisionSessionCache<Session> {
 
     @discardableResult
     mutating func prewarm(personality: PikoPersonality, tools: [ToolDescriptor]) -> Bool {
-        prewarm(
+        prewarmWithOutcome(personality: personality, tools: tools) == .fired
+    }
+
+    /// Creates and prewarms one session for `instructions` and `promptPrefix`, unless the
+    /// model is unavailable or the same instructions were already warmed within `minimumInterval`.
+    /// When instructions differ from the last prewarm, immediately re-warms and replaces any
+    /// old prepared session.
+    @discardableResult
+    mutating func prewarm(instructions: String, promptPrefix: String) -> Bool {
+        prewarmWithOutcome(instructions: instructions, promptPrefix: promptPrefix) == .fired
+    }
+
+    mutating func prewarmWithOutcome(personality: PikoPersonality, tools: [ToolDescriptor]) -> DecisionPrewarmOutcome {
+        prewarmWithOutcome(
             instructions: DecisionPrompt.instructions(for: personality),
             promptPrefix: DecisionPrompt.promptPrefix(tools: tools)
         )
     }
 
-    /// Creates and prewarms one session for `instructions` and `promptPrefix`, unless the
-    /// model is unavailable or a prewarm already ran within `minimumInterval`.
-    @discardableResult
-    mutating func prewarm(instructions: String, promptPrefix: String) -> Bool {
+    mutating func prewarmWithOutcome(instructions: String, promptPrefix: String) -> DecisionPrewarmOutcome {
         guard isAvailable() else {
             prepared = nil
-            return false
+            return .skippedUnavailable
         }
         let current = now()
-        if let lastPrewarmAt, lastPrewarmAt.duration(to: current) < minimumInterval {
-            return false
+        if let lastPrewarmAt,
+           lastPrewarmedInstructions == instructions,
+           lastPrewarmAt.duration(to: current) < minimumInterval {
+            return .skippedThrottled
         }
         let session = makeSession(instructions)
         prewarmSession(session, promptPrefix)
         prepared = Prepared(instructions: instructions, session: session)
         lastPrewarmAt = current
-        return true
+        lastPrewarmedInstructions = instructions
+        return .fired
     }
 
     /// Returns the prepared session if its instructions match `instructions` exactly, once,
     /// then drops it. Otherwise drops any stale prepared session and creates a fresh one.
     mutating func takeOrCreate(instructions: String) -> Session {
+        takeOrCreateWithStatus(instructions: instructions).session
+    }
+
+    mutating func takeOrCreateWithStatus(instructions: String) -> (session: Session, reused: Bool) {
         let entry = prepared
         prepared = nil
         if let entry, entry.instructions == instructions {
-            return entry.session
+            return (entry.session, true)
         }
-        return makeSession(instructions)
+        return (makeSession(instructions), false)
     }
 }
 
@@ -103,10 +128,16 @@ public actor DecisionModelWarmer {
     }
 
     /// Prewarms one decision session for `personality` and `tools`, throttled to at most once
-    /// per 20 seconds. Skips when the on-device model is unavailable.
+    /// per 20 seconds for the same instructions. Re-warms immediately when instructions change,
+    /// and skips when the on-device model is unavailable.
     @discardableResult
     public func prewarm(personality: PikoPersonality, tools: [ToolDescriptor]) -> Bool {
         cache.prewarm(personality: personality, tools: tools)
+    }
+
+    /// Prewarms one decision session and reports whether it fired or why it was skipped.
+    public func prewarmWithOutcome(personality: PikoPersonality, tools: [ToolDescriptor]) -> DecisionPrewarmOutcome {
+        cache.prewarmWithOutcome(personality: personality, tools: tools)
     }
 
     /// Non-blocking entry point for `@MainActor` UI and capture hooks.
@@ -117,8 +148,8 @@ public actor DecisionModelWarmer {
         }
     }
 
-    func takeOrCreateSession(instructions: String) -> LanguageModelSession {
-        cache.takeOrCreate(instructions: instructions)
+    func takeOrCreateSession(instructions: String) -> (session: LanguageModelSession, reused: Bool) {
+        cache.takeOrCreateWithStatus(instructions: instructions)
     }
 }
 #endif

@@ -85,14 +85,16 @@ struct DecisionModelWarmerTests {
         let built = try #require(
             DecisionPrompt.make("What is the capital of Japan?", context: .init(personality: .calm), tools: tools)
         )
-        let first = cache.takeOrCreate(instructions: built.instructions)
-        #expect(first == recorder.created[0])
+        let first = cache.takeOrCreateWithStatus(instructions: built.instructions)
+        #expect(first.reused)
+        #expect(first.session == recorder.created[0])
         #expect(recorder.created.count == 1)
 
         // Second request with identical instructions must never reuse the consumed session.
-        let second = cache.takeOrCreate(instructions: built.instructions)
-        #expect(second != first)
-        #expect(second.instructions == built.instructions)
+        let second = cache.takeOrCreateWithStatus(instructions: built.instructions)
+        #expect(!second.reused)
+        #expect(second.session != first.session)
+        #expect(second.session.instructions == built.instructions)
         #expect(recorder.created.count == 2)
     }
 
@@ -113,15 +115,17 @@ struct DecisionModelWarmerTests {
         #expect(warmed)
         let prepared = recorder.created[0]
 
-        let mismatched = cache.takeOrCreate(instructions: directInstructions)
-        #expect(mismatched != prepared)
-        #expect(mismatched.instructions == directInstructions)
+        let mismatched = cache.takeOrCreateWithStatus(instructions: directInstructions)
+        #expect(!mismatched.reused)
+        #expect(mismatched.session != prepared)
+        #expect(mismatched.session.instructions == directInstructions)
         #expect(recorder.created.count == 2)
 
         // The stale prepared session was dropped on mismatch, so a later warm request also gets a fresh one.
-        let laterWarm = cache.takeOrCreate(instructions: warmInstructions)
-        #expect(laterWarm != prepared)
-        #expect(laterWarm.instructions == warmInstructions)
+        let laterWarm = cache.takeOrCreateWithStatus(instructions: warmInstructions)
+        #expect(!laterWarm.reused)
+        #expect(laterWarm.session != prepared)
+        #expect(laterWarm.session.instructions == warmInstructions)
         #expect(recorder.created.count == 3)
     }
 
@@ -134,13 +138,14 @@ struct DecisionModelWarmerTests {
         )
 
         let instructions = DecisionPrompt.instructions(for: .warm)
-        let session = cache.takeOrCreate(instructions: instructions)
-        #expect(session.id == 1)
-        #expect(session.instructions == instructions)
+        let acquired = cache.takeOrCreateWithStatus(instructions: instructions)
+        #expect(!acquired.reused)
+        #expect(acquired.session.id == 1)
+        #expect(acquired.session.instructions == instructions)
         #expect(recorder.prewarmed.isEmpty)
     }
 
-    @Test func prewarmIsThrottledToAtMostOncePerTwentySeconds() {
+    @Test func prewarmIsThrottledToAtMostOncePerTwentySecondsForSameInstructions() {
         let recorder = SessionRecorder()
         let origin = ContinuousClock.now
         var current = origin
@@ -151,38 +156,93 @@ struct DecisionModelWarmerTests {
             prewarmSession: recorder.prewarm
         )
 
-        let initialWarmed = cache.prewarm(personality: .warm, tools: tools)
-        #expect(initialWarmed)
+        let initialWarmed = cache.prewarmWithOutcome(personality: .warm, tools: tools)
+        #expect(initialWarmed == .fired)
         #expect(recorder.prewarmed.count == 1)
 
-        // Immediate repeat and repeats inside the 20 s window are throttled.
-        let repeatImmediate = cache.prewarm(personality: .warm, tools: tools)
-        #expect(!repeatImmediate)
+        // Immediate repeat and repeats inside the 20 s window for the same instructions are throttled.
+        let repeatImmediate = cache.prewarmWithOutcome(personality: .warm, tools: tools)
+        #expect(repeatImmediate == .skippedThrottled)
         current = origin.advanced(by: .seconds(10))
-        let repeatAtTen = cache.prewarm(personality: .calm, tools: tools)
-        #expect(!repeatAtTen)
+        let repeatAtTen = cache.prewarmWithOutcome(personality: .warm, tools: tools)
+        #expect(repeatAtTen == .skippedThrottled)
         current = origin.advanced(by: .milliseconds(19_999))
-        let repeatBeforeBoundary = cache.prewarm(personality: .warm, tools: tools)
-        #expect(!repeatBeforeBoundary)
+        let repeatBeforeBoundary = cache.prewarmWithOutcome(personality: .warm, tools: tools)
+        #expect(repeatBeforeBoundary == .skippedThrottled)
         #expect(recorder.prewarmed.count == 1)
         #expect(recorder.created.count == 1)
 
-        // Consuming the prepared session does not bypass the 20 s prewarm throttle.
-        let consumed = cache.takeOrCreate(instructions: DecisionPrompt.instructions(for: .warm))
-        #expect(consumed.id == 1)
-        let repeatAfterConsume = cache.prewarm(personality: .warm, tools: tools)
-        #expect(!repeatAfterConsume)
+        // Consuming the prepared session does not bypass the 20 s prewarm throttle for the same instructions.
+        let consumed = cache.takeOrCreateWithStatus(instructions: DecisionPrompt.instructions(for: .warm))
+        #expect(consumed.reused)
+        #expect(consumed.session.id == 1)
+        let repeatAfterConsume = cache.prewarmWithOutcome(personality: .warm, tools: tools)
+        #expect(repeatAfterConsume == .skippedThrottled)
         #expect(recorder.prewarmed.count == 1)
 
         // At exactly 20 s, prewarm runs again and refreshes the prepared session.
         current = origin.advanced(by: .seconds(20))
-        let warmedAtTwenty = cache.prewarm(personality: .direct, tools: tools)
-        #expect(warmedAtTwenty)
+        let warmedAtTwenty = cache.prewarmWithOutcome(personality: .warm, tools: tools)
+        #expect(warmedAtTwenty == .fired)
         #expect(recorder.prewarmed.count == 2)
         #expect(recorder.created.count == 2)
 
-        let next = cache.takeOrCreate(instructions: DecisionPrompt.instructions(for: .direct))
-        #expect(next.id == 2)
+        let next = cache.takeOrCreateWithStatus(instructions: DecisionPrompt.instructions(for: .warm))
+        #expect(next.reused)
+        #expect(next.session.id == 2)
+    }
+
+    @Test func changingInstructionsWithinThrottleWindowRewarmsImmediatelyAndReplacesPreparedSession() {
+        let recorder = SessionRecorder()
+        let origin = ContinuousClock.now
+        var current = origin
+        var cache = DecisionSessionCache<FakeSession>(
+            now: { current },
+            isAvailable: { true },
+            makeSession: recorder.make,
+            prewarmSession: recorder.prewarm
+        )
+
+        let warmInstructions = DecisionPrompt.instructions(for: .warm)
+        let directInstructions = DecisionPrompt.instructions(for: .direct)
+
+        #expect(cache.prewarmWithOutcome(personality: .warm, tools: tools) == .fired)
+        #expect(recorder.created.count == 1)
+        #expect(recorder.prewarmed.count == 1)
+
+        // Same instructions inside 20 s stay throttled.
+        current = origin.advanced(by: .seconds(5))
+        #expect(cache.prewarmWithOutcome(personality: .warm, tools: tools) == .skippedThrottled)
+        #expect(recorder.created.count == 1)
+
+        // Different instructions inside 20 s re-warm immediately and replace the stale prepared session.
+        #expect(cache.prewarmWithOutcome(personality: .direct, tools: tools) == .fired)
+        #expect(recorder.created.count == 2)
+        #expect(recorder.prewarmed.count == 2)
+        #expect(recorder.created[1].instructions == directInstructions)
+
+        // Repeating the new instructions within 20 s of the re-warm is throttled.
+        current = origin.advanced(by: .seconds(15))
+        #expect(cache.prewarmWithOutcome(personality: .direct, tools: tools) == .skippedThrottled)
+        #expect(recorder.created.count == 2)
+
+        // The new prepared session is reused for the new personality.
+        let acquiredDirect = cache.takeOrCreateWithStatus(instructions: directInstructions)
+        #expect(acquiredDirect.reused)
+        #expect(acquiredDirect.session.id == 2)
+
+        // Verify the old prepared session is truly replaced (never reused for the previous personality).
+        current = origin.advanced(by: .seconds(16))
+        #expect(cache.prewarmWithOutcome(personality: .warm, tools: tools) == .fired)
+        current = origin.advanced(by: .seconds(17))
+        #expect(cache.prewarmWithOutcome(personality: .calm, tools: tools) == .fired)
+        let staleWarm = cache.takeOrCreateWithStatus(instructions: warmInstructions)
+        #expect(!staleWarm.reused)
+        #expect(staleWarm.session.instructions == warmInstructions)
+
+        // 20 s after the `.calm` re-warm (at t = 37 s), repeating `.calm` fires again.
+        current = origin.advanced(by: .seconds(37))
+        #expect(cache.prewarmWithOutcome(personality: .calm, tools: tools) == .fired)
     }
 
     @Test func unavailableModelSkipsPrewarmWithoutConsumingThrottleWindow() {

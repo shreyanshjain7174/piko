@@ -41,9 +41,12 @@ enum FoundationModelsDeciding {
         }
         // Reuse a matching prewarmed session once (dropped before respond), or create a fresh
         // session so no model transcript is ever retained across requests.
-        let session = await DecisionModelWarmer.shared.takeOrCreateSession(instructions: instructions)
-        let response = try await session.respond(to: prompt, generating: GeneratedDecision.self,
-                                                 options: GenerationOptions(samplingMode: .greedy))
+        let acquired = await DecisionModelWarmer.shared.takeOrCreateSession(instructions: instructions)
+        #if DEBUG
+        FileHandle.standardOutput.write(Data("PIKO_PREWARM reused=\(acquired.reused)\n".utf8))
+        #endif
+        let response = try await acquired.session.respond(to: prompt, generating: GeneratedDecision.self,
+                                                          options: GenerationOptions(samplingMode: .greedy))
         let steps = response.content.steps.map {
             ModelPlanner.Draft(tool: $0.tool, text: $0.text, when: $0.when.isEmpty ? nil : $0.when)
         }
