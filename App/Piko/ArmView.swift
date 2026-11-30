@@ -61,11 +61,17 @@ final class HomeViewModel: ObservableObject {
     @Published private(set) var notice: String?
     @Published private(set) var needsMicrophoneSettings = false
     @Published private(set) var skin: Skin = .cute
+    /// The colour of Piko's face, shared with the widget through the app group like `skin`.
+    @Published private(set) var tint: PikoTint = .white
     @Published private(set) var microphonePermission = "Not requested"
-    @Published private(set) var assistant: AssistantState?
+    @Published private(set) var assistant: AssistantState? {
+        didSet { if assistant != oldValue { showIsland(Self.islandStatus(for: assistant)) } }
+    }
     @Published private(set) var weeklyDumps = 0
     @Published private(set) var companionPreferences = PikoCompanionPreferences()
     @Published private(set) var companionPreferenceError: String?
+    /// Tools the user lets Piko run without asking (Settings › Let Piko do without asking).
+    @Published private(set) var toolGrants: ToolGrants
     @Published private(set) var greeting: String?
     @Published private(set) var isCompanionActive = false
     @Published private(set) var isSpeaking = false
@@ -77,7 +83,10 @@ final class HomeViewModel: ObservableObject {
     private var hasOfferedGreeting = false
     private var usesVoiceFollowUp = true
     private var responseID = UUID()
+    private let responseTransition = ResponseTransition()
     private var responseTask: Task<Void, Never>?
+    private var proposalTask: Task<Void, Never>?
+    private var proposalTaskID: UUID?
     private var captureStartupTask: Task<Void, Never>?
     private var captureStartupID = UUID()
     private var celebrationTask: Task<Void, Never>?
@@ -89,15 +98,36 @@ final class HomeViewModel: ObservableObject {
     /// Isolated app tests exercise follow-up decisions without activating the microphone.
     var suppressAutomaticCaptureForTests = false
     var celebrationDuration: Duration? = .milliseconds(1600)
+    var pauseTypedRequestBeforeRouteForTests: (@MainActor () async -> Void)?
+    var pauseBeforeRecordingForTests: (@MainActor () async -> Void)?
     #endif
     private struct Clarification {
         let original: String
         let question: String
         let session: UUID?
     }
+    private struct PersonalFactReceipt {
+        let key: String
+        let revision: Int64?
+        let sourceTurn: Int64?
+    }
+    private final class ResponseTransition: @unchecked Sendable {
+        private let permit = MemoryTurnCommitPermit()
+
+        func rotate() {
+            permit.invalidate()
+        }
+
+        func commitToken() -> MemoryTurnCommitToken {
+            permit.token()
+        }
+    }
     private var clarification: Clarification?
     private var actionRequest: String?
+    /// What `holdForHome` queues: the original request of a clarified turn. Set with `actionRequest`.
+    private var actionHomeRequest: String?
     private var actionSession: UUID?
+    private var actionCaptureID: UUID?
     private let speaker = Speaker()
     private let calendar = EventKitCalendar()
     private var pauseWatch: Task<Void, Never>?
@@ -112,8 +142,38 @@ final class HomeViewModel: ObservableObject {
     private var lastResultID: UUID?
     private let app: AppComposition
 
-    init(app: AppComposition) {
+    private func setResponseID(_ id: UUID) {
+        responseTransition.rotate()
+        responseID = id
+    }
+
+    /// Mirrors the turn to an already-running Live Activity; never starts one.
+    private func showIsland(_ status: AssistantIslandStatus?) {
+        app.liveActivityController.showAssistantTurn(status)
+    }
+
+    /// What the Island says for what Home shows. Labels stay generic (see LiveActivityContent).
+    private static func islandStatus(for state: AssistantState?) -> AssistantIslandStatus? {
+        switch state {
+        case nil: nil
+        case .thinking: LiveActivityContent.thinkingStatus
+        case .answer, .personalAnswer: LiveActivityContent.answerStatus
+        case .clarifying, .contextProposals: LiveActivityContent.confirmStatus
+        case .proposed(let plan, _, let canConfirm):
+            canConfirm ? LiveActivityContent.confirmStatus(for: plan) : LiveActivityContent.confirmStatus
+        case .done(let outcomes): LiveActivityContent.islandStatus(for: outcomes)
+        }
+    }
+
+    private func resetResponseID() {
+        setResponseID(UUID())
+    }
+
+    /// `toolGrants` defaults to the saved Settings; tests pass their own so they never read or
+    /// depend on the host's stored grants.
+    init(app: AppComposition, toolGrants: ToolGrants = ToolGrantsStore().load()) {
         self.app = app
+        self.toolGrants = toolGrants
         spokenRepliesEnabled = speaker.isEnabled
         do {
             let store = try PikoCompanionStore()
@@ -126,9 +186,17 @@ final class HomeViewModel: ObservableObject {
             print("Piko companion preferences: load failed: \(error)")
         }
         speaker.onSpeakingChange = { [weak self] speaking in self?.isSpeaking = speaking }
+        #if DEBUG
+        // Device screenshot checks of the "You said" card, with no typing needed.
+        if ProcessInfo.processInfo.arguments.contains("-PikoUITestStub"),
+           let seeded = UserDefaults.standard.string(forKey: "PikoUITestHomeText") {
+            text = seeded
+        }
+        #endif
         lastResultID = app.channel.readResult()?.id
         app.captureCoordinator.onFailure = { [weak self] in self?.present($0) }
         app.captureCoordinator.onCleanupBypassed = { [weak self] in self?.notice = $0 }
+        app.captureCoordinator.onCaptureStarted = { [weak self] in self?.prewarmDecisionModel() }
         app.captureCoordinator.onNothingHeard = { [weak self, weak app] in
             guard let self, app?.captureCoordinator.lastCaptureFromKeyboard == false else { return }
             if !self.isFollowUp {
@@ -144,20 +212,28 @@ final class HomeViewModel: ObservableObject {
         app.onTalkRequested = { [weak self] in await self?.talk() }
         app.onStopRequested = { [weak self] in
             guard let self else { return }
+            self.responseTask?.cancel()
+            self.proposalTask?.cancel()
+            self.clearCancelledTransitionState()
             self.followUpPolicy.endVoiceTurn()
             self.usesVoiceFollowUp = false
             self.voiceSession.end()
             self.clarification = nil
             self.proposalCard = nil
+            self.cancelProposalWork()
             self.actionSession = nil
+            self.actionCaptureID = nil
+            self.actionRequest = nil
+            self.conversation = Conversation()
             self.captureStartupTask?.cancel()
-            self.responseID = UUID()
-            self.responseTask?.cancel()
+            self.resetResponseID()
             self.responseTask = nil
             if self.isExecutingTools {
                 self.notice = "The approved action may finish after Stop. Check its destination before retrying."
-                self.assistant = nil
-                self.engineCaption = nil
+                if case .done = self.assistant { } else {
+                    self.assistant = nil
+                    self.engineCaption = nil
+                }
                 self.speaker.stop()
                 return
             }
@@ -191,24 +267,36 @@ final class HomeViewModel: ObservableObject {
             return
         }
         isCompanionActive = active
+        // Home is on screen: an "Open to confirm" from Siri or a background turn has landed.
+        if active { app.liveActivityController.clearNeedsConfirm() }
         if !active {
+            responseTask?.cancel()
+            proposalTask?.cancel()
+            clearCancelledTransitionState()
             followUpPolicy.endVoiceTurn()
             usesVoiceFollowUp = false
             voiceSession.end()
             clarification = nil
             proposalCard = nil
+            cancelProposalWork()
             if case .contextProposals = assistant { assistant = nil }
-            responseID = UUID()
-            responseTask?.cancel()
+            resetResponseID()
             responseTask = nil
             if isExecutingTools {
-                assistant = nil
-                engineCaption = nil
+                conversation = Conversation()
+                actionRequest = nil
+                actionSession = nil
+                actionCaptureID = nil
+                if case .done = assistant { } else {
+                    assistant = nil
+                    engineCaption = nil
+                }
                 notice = "The approved action may finish while Piko is inactive. Check its destination before retrying."
             } else {
                 conversation = Conversation()
                 actionRequest = nil
                 actionSession = nil
+                actionCaptureID = nil
                 if assistant == .thinking { assistant = nil; engineCaption = nil }
                 if case .proposed = assistant { assistant = nil; engineCaption = nil }
                 if case .clarifying = assistant { assistant = nil; engineCaption = nil }
@@ -264,10 +352,18 @@ final class HomeViewModel: ObservableObject {
     }
 
     func setPersonality(_ personality: PikoPersonality) {
+        let previous = companionPreferences.personality
         var preferences = companionPreferences
         preferences.personality = personality
         saveCompanionPreferences(preferences)
         if greeting != nil { greeting = companionPreferences.personality.greeting }
+        if companionPreferences.personality != previous {
+            prewarmDecisionModel()
+        }
+    }
+
+    func prewarmDecisionModel() {
+        app.prewarmDecisionModel(personality: companionPreferences.personality)
     }
 
     func setQuietMode(_ quiet: Bool) {
@@ -275,21 +371,31 @@ final class HomeViewModel: ObservableObject {
         preferences.quietMode = quiet
         saveCompanionPreferences(preferences)
         if quiet {
+            responseTask?.cancel()
+            proposalTask?.cancel()
+            clearCancelledTransitionState()
             followUpPolicy.endVoiceTurn()
             usesVoiceFollowUp = false
             voiceSession.end()
             clarification = nil
-            responseID = UUID()
-            responseTask?.cancel()
+            cancelProposalWork()
+            resetResponseID()
             responseTask = nil
             if isExecutingTools {
-                assistant = nil
-                engineCaption = nil
+                conversation = Conversation()
+                actionRequest = nil
+                actionSession = nil
+                actionCaptureID = nil
+                if case .done = assistant { } else {
+                    assistant = nil
+                    engineCaption = nil
+                }
                 notice = "The approved action may finish while Piko is inactive. Check its destination before retrying."
             } else {
                 conversation = Conversation()
                 actionRequest = nil
                 actionSession = nil
+                actionCaptureID = nil
                 if assistant == .thinking { assistant = nil; engineCaption = nil }
                 if case .proposed = assistant { assistant = nil; engineCaption = nil }
                 if case .clarifying = assistant { assistant = nil; engineCaption = nil }
@@ -299,6 +405,18 @@ final class HomeViewModel: ObservableObject {
             greeting = nil
             celebrationTask?.cancel()
             isCelebrating = false
+        }
+    }
+
+    func setToolGrant(_ tool: String, allowed: Bool) {
+        var grants = toolGrants
+        grants.set(tool, allowed: allowed)
+        do {
+            try ToolGrantsStore().save(grants)
+            toolGrants = grants
+        } catch {
+            notice = "Piko could not save that setting. Please try again."
+            print("Piko tool grants: save failed: \(error)")
         }
     }
 
@@ -356,12 +474,16 @@ final class HomeViewModel: ObservableObject {
         followUpPolicy.beginVoiceTurn()
         usesVoiceFollowUp = true
         voiceSession.begin()
+        cancelProposalWork()
         proposalCard = nil
         if case .contextProposals = assistant { assistant = nil }
         clarification = nil
     }
 
-    func submitTypedRequest(_ request: String) async -> Bool {
+    /// `accepted` runs once Home takes the request, before any work starts; a refused request never
+    /// calls it. A queued ask uses it to leave the store only when Home really has it.
+    func submitTypedRequest(_ request: String,
+                            accepted: (@MainActor () -> Void)? = nil) async -> Bool {
         let request = request.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !request.isEmpty else {
             notice = "Tell Piko what you would like help with."
@@ -371,11 +493,61 @@ final class HomeViewModel: ObservableObject {
             notice = "Finish or stop the current request before starting another."
             return false
         }
+        accepted?()
         if let card = proposalCard {
             // Typed input cannot confirm a card that belongs to a voice session.
             if card.session == nil && Self.isCardYes(request) {
-                await saveProposalCard(card.id)
-                return true
+                let requestID = UUID()
+                responseTask?.cancel()
+                proposalTask?.cancel()
+                setResponseID(requestID)
+                isBusy = true
+                assistant = .thinking
+                error = nil
+                notice = nil
+                if greeting != nil { recordAttention(.engaged, for: .greeting) }
+                greeting = nil
+                speaker.stop()
+                followUpPolicy.endVoiceTurn()
+                usesVoiceFollowUp = false
+                voiceSession.end()
+                captureStartupTask?.cancel()
+                responseTask = nil
+                defer { isBusy = false; refresh() }
+                #if DEBUG
+                if let pause = pauseTypedRequestBeforeRouteForTests {
+                    await pause()
+                    guard responseID == requestID, !Task.isCancelled else {
+                        if responseID == requestID {
+                            clearCancelledTransitionState()
+                        }
+                        return false
+                    }
+                }
+                #endif
+                let route = await app.brain.route(request)
+                guard responseID == requestID, !Task.isCancelled else {
+                    if responseID == requestID {
+                        clearCancelledTransitionState()
+                    }
+                    return false
+                }
+                let result = CaptureResult(raw: request, shipped: request, route: route)
+                await app.memory.record(result)
+                guard responseID == requestID, !Task.isCancelled else {
+                    if responseID == requestID {
+                        clearCancelledTransitionState()
+                    }
+                    return false
+                }
+                text = request
+                await saveProposalCard(card.id, requestID: requestID,
+                                       captureID: result.id, userText: request)
+                let completed = responseID == requestID && !Task.isCancelled
+                if !completed, responseID == requestID {
+                    clearCancelledTransitionState()
+                }
+                return completed
             }
             dismissProposalCard(card.id)
         }
@@ -385,33 +557,83 @@ final class HomeViewModel: ObservableObject {
         greeting = nil
         speaker.stop()
         let typedRequestID = UUID()
-        responseID = typedRequestID
+        responseTask?.cancel()
+        proposalTask?.cancel()
+        setResponseID(typedRequestID)
         followUpPolicy.endVoiceTurn()
         usesVoiceFollowUp = false
         voiceSession.end()
         if clarification?.session != nil { clarification = nil }
         actionSession = nil
+        if !conversation.isWaiting { actionCaptureID = nil }
         captureStartupTask?.cancel()
-        responseTask?.cancel()
         responseTask = nil
         assistant = .thinking
         defer { refresh() }
+        #if DEBUG
+        if let pause = pauseTypedRequestBeforeRouteForTests {
+            await pause()
+            guard responseID == typedRequestID, !Task.isCancelled else {
+                if responseID == typedRequestID {
+                    clearCancelledTransitionState()
+                }
+                return false
+            }
+        }
+        #endif
         let route = await app.brain.route(request)
-        guard responseID == typedRequestID else { return false }
+        guard responseID == typedRequestID, !Task.isCancelled else {
+            if responseID == typedRequestID {
+                clearCancelledTransitionState()
+            }
+            return false
+        }
         let result = CaptureResult(raw: request, shipped: request, route: route)
         await app.memory.record(result)
-        guard responseID == typedRequestID else { return false }
+        guard responseID == typedRequestID, !Task.isCancelled else {
+            if responseID == typedRequestID {
+                clearCancelledTransitionState()
+            }
+            return false
+        }
         text = request
-        await respond(to: result, voiceFollowUp: false)
-        return true
+        return await respond(to: result, voiceFollowUp: false)
+    }
+
+    private func clearVisibleState() {
+        assistant = nil
+        engineCaption = nil
+    }
+
+    private func clearCancelledTransitionState() {
+        responseTransition.rotate()
+        let preserveDone: Bool
+        if case .done = assistant {
+            preserveDone = true
+        } else {
+            preserveDone = false
+        }
+        conversation = Conversation()
+        actionRequest = nil
+        actionSession = nil
+        actionCaptureID = nil
+        clarification = nil
+        proposalCard = nil
+        cancelProposalWork()
+        if !preserveDone {
+            clearVisibleState()
+        }
     }
 
     func refresh() {
         let app = self.app
         let nextPhase = app.captureCoordinator.isTidying ? SessionPhase.tidying : app.session.currentPhase
         if phase != nextPhase { phase = nextPhase }
-        let nextSkin = app.channel.readState()?.skin ?? .cute
+        let saved = app.channel.readState()
+        let nextSkin = saved?.skin ?? .cute
         if skin != nextSkin { skin = nextSkin }
+        let nextTint = saved?.tint ?? .white
+        if tint != nextTint { tint = nextTint }
         activity.setActive(phase == .capturing)
         switch AVAudioApplication.shared.recordPermission {
         case .granted: microphonePermission = "Allowed"
@@ -428,7 +650,8 @@ final class HomeViewModel: ObservableObject {
         if let result = channel.readResult(), result.id != lastResultID {
             lastResultID = result.id
             text = result.shipped
-            if !app.captureCoordinator.lastCaptureFromKeyboard {
+            // Not one a background turn already decided, and not one from long ago.
+            if !app.captureCoordinator.lastCaptureFromKeyboard, app.resultPickup.shouldDecide(result) {
                 Task { await self.respond(to: result) }
             }
         }
@@ -448,7 +671,7 @@ final class HomeViewModel: ObservableObject {
             if signal == .resultReady, let result = channel.readResult(), result.id != lastResultID {
                 lastResultID = result.id
                 text = result.shipped
-                if !app.captureCoordinator.lastCaptureFromKeyboard {
+                if !app.captureCoordinator.lastCaptureFromKeyboard, app.resultPickup.shouldDecide(result) {
                     Task { await self.respond(to: result) }
                 }
             }
@@ -485,8 +708,8 @@ final class HomeViewModel: ObservableObject {
         if requestID == nil {
             guard isCompanionActive, UIApplication.shared.applicationState == .active else { return }
             beginVoiceTurn()
-            responseID = owner
             responseTask?.cancel()
+            setResponseID(owner)
             responseTask = nil
         } else if !followUpPolicy.takeAutomaticListen(
             voiceInitiated: usesVoiceFollowUp, isQuiet: companionPreferences.quietMode,
@@ -598,19 +821,28 @@ final class HomeViewModel: ObservableObject {
         guard !isBusy, !app.captureCoordinator.isTidying else { return }
         isBusy = true
         defer { isBusy = false; refresh() }
+        responseTask?.cancel()
+        proposalTask?.cancel()
         followUpPolicy.endVoiceTurn()
         usesVoiceFollowUp = false
         voiceSession.end()
         clarification = nil
         proposalCard = nil
+        cancelProposalWork()
+        clearCancelledTransitionState()
         if case .contextProposals = assistant { assistant = nil }
-        if !isExecutingTools {
-            responseID = UUID()
-            responseTask?.cancel()
-            responseTask = nil
-            conversation = Conversation()
-            actionRequest = nil
-            actionSession = nil
+        resetResponseID()
+        responseTask = nil
+        conversation = Conversation()
+        actionRequest = nil
+        actionSession = nil
+        actionCaptureID = nil
+        if isExecutingTools {
+            if case .done = assistant { } else {
+                assistant = nil
+                engineCaption = nil
+            }
+            notice = "The approved action may finish after Piko stops. Check its destination before retrying."
         }
         captureStartupTask?.cancel()
         let app = self.app
@@ -620,11 +852,12 @@ final class HomeViewModel: ObservableObject {
     }
 
     /// One voice turn: answer a pending question, or plan a new request, on-device.
-    func respond(to result: CaptureResult, voiceFollowUp: Bool = true) async {
+    @discardableResult
+    func respond(to result: CaptureResult, voiceFollowUp: Bool = true) async -> Bool {
         pauseWatch?.cancel()
         if discardNextResult, voiceFollowUp {
             discardNextResult = false
-            return
+            return false
         }
         if !voiceFollowUp {
             followUpPolicy.endVoiceTurn()
@@ -633,27 +866,42 @@ final class HomeViewModel: ObservableObject {
             proposalCard = nil
             if clarification?.session != nil { clarification = nil }
             actionSession = nil
+            if !conversation.isWaiting { actionCaptureID = nil }
         } else if voiceSession.owner == nil {
             // A capture launched from Control Center may arrive without Home having called listen.
             guard isCompanionActive, !companionPreferences.quietMode,
-                  UIApplication.shared.applicationState == .active else { return }
+                  UIApplication.shared.applicationState == .active else { return false }
             beginVoiceTurn()
         }
         guard !isExecutingTools else {
             notice = "Let the approved action finish before starting another request."
-            return
+            return false
         }
         let requestID = UUID()
-        responseID = requestID
-        captureStartupTask?.cancel()
         responseTask?.cancel()
+        proposalTask?.cancel()
+        setResponseID(requestID)
+        captureStartupTask?.cancel()
         let task = Task { [weak self] in
             guard let self else { return }
             await self.performResponse(to: result, voiceFollowUp: voiceFollowUp, requestID: requestID)
         }
         responseTask = task
-        await task.value
-        if responseID == requestID { responseTask = nil }
+        let transition = responseTransition
+        await withTaskCancellationHandler {
+            await task.value
+        } onCancel: {
+            task.cancel()
+            transition.rotate()
+        }
+        let completed = responseID == requestID && !Task.isCancelled
+        if responseID == requestID {
+            responseTask = nil
+            if !completed {
+                clearCancelledTransitionState()
+            }
+        }
+        return completed
     }
 
     private func isCurrent(_ requestID: UUID, session: UUID?) -> Bool {
@@ -664,9 +912,75 @@ final class HomeViewModel: ObservableObject {
             && UIApplication.shared.applicationState == .active
     }
 
+    @discardableResult
+    private func recordTurn(_ event: AssistantTurnEvent, captureID: UUID,
+                            requestID: UUID? = nil, session: UUID? = nil) async -> Bool {
+        let transitionID = requestID ?? responseID
+        let commitToken = responseTransition.commitToken()
+        if let requestID {
+            guard isCurrent(requestID, session: session) else { return false }
+        } else {
+            guard responseID == transitionID, !Task.isCancelled else { return false }
+        }
+        #if DEBUG
+        if let pause = pauseBeforeRecordingForTests {
+            await pause()
+            if let requestID {
+                guard isCurrent(requestID, session: session) else { return false }
+            } else {
+                guard responseID == transitionID, !Task.isCancelled else { return false }
+            }
+        }
+        #endif
+        do {
+            try await app.turnRecorder.record(
+                event,
+                captureID: captureID,
+                at: .now,
+                isCurrent: { [weak self] in
+                    await MainActor.run {
+                        guard let self else { return false }
+                        if let requestID {
+                            return self.isCurrent(requestID, session: session)
+                        }
+                        return self.responseID == transitionID && !Task.isCancelled
+                    }
+                },
+                commitToken: commitToken
+            )
+            return true
+        } catch {
+            if let requestID {
+                guard isCurrent(requestID, session: session) else { return false }
+            } else {
+                guard responseID == transitionID, !Task.isCancelled else { return false }
+            }
+            notice = "Piko showed the result, but could not save this conversation turn."
+            return false
+        }
+    }
+
     private func recordExchange(user: String, reply: String, requestID: UUID, session: UUID?) {
         guard let session, isCurrent(requestID, session: session) else { return }
         voiceSession.append(user: user, reply: reply, owner: session)
+    }
+
+    private func personalFactReceipt(for call: ToolCall, requestID: UUID,
+                                     session: UUID?) async -> PersonalFactReceipt? {
+        guard isCurrent(requestID, session: session),
+              let intent = PersonalIntent.parse(call.text) else { return nil }
+        var sourceTurn: Int64?
+        if let sourceCaptureID = call.sourceCaptureID {
+            sourceTurn = (try? await app.memory.captureTurn(forCapture: sourceCaptureID))?.lsn
+            guard isCurrent(requestID, session: session) else { return nil }
+        }
+        let currentRevision = (try? await app.memory.fact(forKey: intent.key))?.lsn
+        guard isCurrent(requestID, session: session) else { return nil }
+        return PersonalFactReceipt(
+            key: intent.key,
+            revision: currentRevision ?? call.expectedFactLSN,
+            sourceTurn: sourceTurn
+        )
     }
 
     private static func caption(for source: EngineSource) -> String {
@@ -674,6 +988,32 @@ final class HomeViewModel: ObservableObject {
         case .model: "On-device model"
         case .rules(let reason): "Rules · \(reason.replacingOccurrences(of: "\n", with: " "))"
         }
+    }
+
+    private static func contextAnswerKey(for question: String) -> String? {
+        let edge = CharacterSet.whitespacesAndNewlines.union(
+            CharacterSet(charactersIn: ".!?")
+        )
+        let text = question.trimmingCharacters(in: edge)
+        let patterns: [(String, String)] = [
+            (#"^what does ([\p{L}]+) drink$"#, "usual"),
+            (#"^what does ([\p{L}]+) usually have$"#, "usual"),
+            (#"^what[\u0027’]s ([\p{L}]+)[\u0027’]s usual$"#, "usual"),
+            (#"^when do I meet ([\p{L}]+)$"#, "meets"),
+        ]
+        for (pattern, suffix) in patterns {
+            guard let regex = try? NSRegularExpression(
+                      pattern: pattern, options: [.caseInsensitive]
+                  ),
+                  let match = regex.firstMatch(
+                      in: text, range: NSRange(text.startIndex..., in: text)
+                  ),
+                  let range = Range(match.range(at: 1), in: text) else {
+                continue
+            }
+            return "person/" + text[range].lowercased() + "/" + suffix
+        }
+        return nil
     }
 
     /// Only confirmed facts are offered to general decisions. Raw dictations are searched
@@ -750,28 +1090,33 @@ final class HomeViewModel: ObservableObject {
         if wasWaiting,
            let reply = await hear(result.shipped, requestID: requestID) {
             guard isCurrent(requestID, session: session) else { return }
-            await handle(reply, requestID: requestID, userText: result.shipped)
+            await handle(reply, requestID: requestID, userText: result.shipped,
+                         captureID: result.id)
             return
         }
         guard isCurrent(requestID, session: session) else { return }
         if let pendingCard {
             if pendingCard.session == session && voiceFollowUp {
                 if Self.isCardYes(result.shipped) {
-                    await saveProposalCard(pendingCard.id, voice: true, requestID: requestID)
+                    await saveProposalCard(
+                        pendingCard.id, voice: true, requestID: requestID,
+                        captureID: result.id, userText: result.shipped
+                    )
                     return
                 }
                 if Self.isCardNo(result.shipped) || FollowUpPolicy.isClosing(result.shipped) {
-                    dismissProposalCard(pendingCard.id)
+                    dismissProposalCard(pendingCard.id, invalidateTransition: false)
                     await finishTurn(requestID: requestID)
                     return
                 }
             }
-            dismissProposalCard(pendingCard.id)
+            dismissProposalCard(pendingCard.id, invalidateTransition: false)
         }
         if wasWaiting {
             conversation = Conversation()
             actionRequest = nil
             actionSession = nil
+            actionCaptureID = nil
             engineCaption = nil
         }
         if voiceFollowUp, isFollowUp, !wasWaiting,
@@ -790,18 +1135,38 @@ final class HomeViewModel: ObservableObject {
             if ContextAnswer.recognizes(result.shipped) {
                 let reply = try await ContextAnswer(memory: app.memory).answer(result.shipped)
                 guard isCurrent(requestID, session: session) else { return }
+                let key = Self.contextAnswerKey(for: result.shipped) ?? "unknown/context"
                 let answer: String
                 let source: String?
+                var revision: Int64?
+                var sourceTurn: Int64?
                 switch reply {
                 case .unknown:
                     answer = "I don't know that yet. Tell me and I can save it."
                     source = nil
-                case .grounded(_, let quote, _, let date):
+                case .grounded(_, let quote, let lsn, let date):
                     answer = quote + (quote.hasSuffix(".") ? "" : ".")
                     source = "You said on \(date.formatted(date: .abbreviated, time: .omitted)): \"\(quote)\""
+                    let fact = try await app.memory.fact(forKey: key)
+                    guard isCurrent(requestID, session: session) else { return }
+                    revision = fact?.lsn
+                    sourceTurn = lsn
                 }
                 engineCaption = "Rules · Saved context"
                 assistant = .personalAnswer(answer, source: source)
+                recordExchange(user: result.shipped, reply: answer,
+                               requestID: requestID, session: session)
+                await recordTurn(
+                    .personalFactAnswer(
+                        key: key,
+                        revision: revision,
+                        sourceTurn: sourceTurn
+                    ),
+                    captureID: result.id,
+                    requestID: requestID,
+                    session: session
+                )
+                guard isCurrent(requestID, session: session) else { return }
                 await speak(answer)
                 guard isCurrent(requestID, session: session) else { return }
                 await listen(followUp: true, requestID: requestID)
@@ -835,6 +1200,11 @@ final class HomeViewModel: ObservableObject {
                     engineCaption = "Rules · Suggested context"
                     assistant = .contextProposals(card)
                     let prompt = "I can save \(items.count) things about \(items.first?.proposal.entityName ?? "you"). Save them?"
+                    recordExchange(user: result.shipped, reply: prompt,
+                                   requestID: requestID, session: session)
+                    await recordTurn(.question(prompt), captureID: result.id,
+                                     requestID: requestID, session: session)
+                    guard isCurrent(requestID, session: session), proposalCard?.id == card.id else { return }
                     await speak(prompt)
                     guard isCurrent(requestID, session: session), proposalCard?.id == card.id else { return }
                     await listen(followUp: true, requestID: requestID)
@@ -844,6 +1214,11 @@ final class HomeViewModel: ObservableObject {
                     let answer = unchanged > 0 ? "I already have that."
                         : "Piko doesn't save passwords, payment, codes or ID numbers."
                     assistant = .answer(answer)
+                    recordExchange(user: result.shipped, reply: answer,
+                                   requestID: requestID, session: session)
+                    await recordTurn(.answer(answer), captureID: result.id,
+                                     requestID: requestID, session: session)
+                    guard isCurrent(requestID, session: session) else { return }
                     await speak(answer)
                     guard isCurrent(requestID, session: session) else { return }
                     await listen(followUp: true, requestID: requestID)
@@ -860,6 +1235,11 @@ final class HomeViewModel: ObservableObject {
                 assistant = .answer(answer)
                 // A history quote may contain a previously forgotten value. Do not retain it
                 // as implicit evidence for the next general model request.
+                recordExchange(user: result.shipped, reply: answer,
+                               requestID: requestID, session: session)
+                await recordTurn(.answer(answer), captureID: result.id,
+                                 requestID: requestID, session: session)
+                guard isCurrent(requestID, session: session) else { return }
                 await speak(answer)
                 guard isCurrent(requestID, session: session) else { return }
                 await listen(followUp: true, requestID: requestID)
@@ -885,7 +1265,11 @@ final class HomeViewModel: ObservableObject {
                 switch decision.decision {
                 case .answer(let answer), .unknown(let answer):
                     assistant = .answer(answer)
+                    showIsland(LiveActivityContent.islandStatus(for: decision.decision))
                     recordExchange(user: result.shipped, reply: answer, requestID: requestID, session: session)
+                    await recordTurn(.answer(answer), captureID: result.id,
+                                     requestID: requestID, session: session)
+                    guard isCurrent(requestID, session: session) else { return }
                     await speak(answer)
                     guard isCurrent(requestID, session: session) else { return }
                     await listen(followUp: true, requestID: requestID)
@@ -893,6 +1277,9 @@ final class HomeViewModel: ObservableObject {
                     clarification = Clarification(original: request, question: question, session: session)
                     assistant = .clarifying(question)
                     recordExchange(user: result.shipped, reply: question, requestID: requestID, session: session)
+                    await recordTurn(.question(question), captureID: result.id,
+                                     requestID: requestID, session: session)
+                    guard isCurrent(requestID, session: session) else { return }
                     await speak(question)
                     guard isCurrent(requestID, session: session) else { return }
                     await listen(followUp: true, requestID: requestID)
@@ -904,18 +1291,31 @@ final class HomeViewModel: ObservableObject {
                           }) else {
                         engineCaption = "Rules · Unregistered model action"
                         assistant = .answer("I couldn't safely run that action. Please try again.")
+                        showIsland(LiveActivityContent.failureStatus)
+                        let answer = "I couldn't safely run that action. Please try again."
+                        recordExchange(user: result.shipped, reply: answer,
+                                       requestID: requestID, session: session)
+                        await recordTurn(.answer(answer), captureID: result.id,
+                                         requestID: requestID, session: session)
+                        guard isCurrent(requestID, session: session) else { return }
                         await finishTurn(requestID: requestID)
                         return
                     }
                     var talk = Conversation()
                     let reply = await talk.begin(plan, context: calendar, now: .now,
                                                  descriptors: app.harness.descriptors,
-                                                 requiresExplicitConfirmation: pending != nil)
+                                                 requiresExplicitConfirmation: pending != nil
+                                                     || decision.requiresExplicitConfirmation,
+                                                 grants: toolGrants)
                     guard isCurrent(requestID, session: session) else { return }
                     conversation = talk
                     actionRequest = request
+                    // Home has no clarification state for "original\nanswer"; it re-asks the original.
+                    actionHomeRequest = pending?.original ?? request
                     actionSession = session
-                    await handle(reply, requestID: requestID, userText: result.shipped)
+                    actionCaptureID = result.id
+                    await handle(reply, requestID: requestID, userText: result.shipped,
+                                 captureID: result.id)
                 }
             }
         } catch {
@@ -923,6 +1323,7 @@ final class HomeViewModel: ObservableObject {
             assistant = nil
             engineCaption = nil
             self.error = "I couldn't check your saved information just now. Please try again."
+            showIsland(LiveActivityContent.failureStatus)
             await finishTurn(requestID: requestID)
         }
     }
@@ -950,6 +1351,17 @@ final class HomeViewModel: ObservableObject {
                 engineCaption = "Rules · Personal fact lookup"
                 assistant = .personalAnswer(answer, source: sourceLabel)
                 recordExchange(user: capture.shipped, reply: answer, requestID: requestID, session: session)
+                await recordTurn(
+                    .personalFactAnswer(
+                        key: key,
+                        revision: fact?.lsn,
+                        sourceTurn: fact?.sourceTurn
+                    ),
+                    captureID: capture.id,
+                    requestID: requestID,
+                    session: session
+                )
+                guard isCurrent(requestID, session: session) else { return }
                 await speak(answer)
                 guard isCurrent(requestID, session: session) else { return }
                 await listen(followUp: true, requestID: requestID)
@@ -968,6 +1380,17 @@ final class HomeViewModel: ObservableObject {
                     engineCaption = "Rules · No saved personal fact"
                     assistant = .personalAnswer(answer, source: nil)
                     recordExchange(user: capture.shipped, reply: answer, requestID: requestID, session: session)
+                    await recordTurn(
+                        .personalFactAnswer(
+                            key: intent.key,
+                            revision: nil,
+                            sourceTurn: nil
+                        ),
+                        captureID: capture.id,
+                        requestID: requestID,
+                        session: session
+                    )
+                    guard isCurrent(requestID, session: session) else { return }
                     await speak(answer)
                     guard isCurrent(requestID, session: session) else { return }
                     await listen(followUp: true, requestID: requestID)
@@ -983,28 +1406,42 @@ final class HomeViewModel: ObservableObject {
                 conversation = talk
                 engineCaption = "Rules · Explicit personal memory"
                 actionRequest = origin.text
+                actionHomeRequest = origin.text
                 actionSession = session
+                actionCaptureID = capture.id
                 if let existing, case .confirm(let prompt) = reply {
                     await handle(.confirm("I have your \(intent.subject) saved as \(existing.value). \(prompt)"),
-                                 requestID: requestID)
+                                 requestID: requestID, captureID: capture.id)
                 } else {
-                    await handle(reply, requestID: requestID)
+                    await handle(reply, requestID: requestID, captureID: capture.id)
                 }
             }
         } catch {
             guard isCurrent(requestID, session: session) else { return }
             engineCaption = "Rules · Personal memory unavailable"
-            assistant = .personalAnswer(
-                (error as? PersonalFactToolError)?.userMessage
-                    ?? (error as? PersonalMemoryError).flatMap {
-                        if case .sourceCaptureMissing = $0 {
-                            return PersonalFactToolError.unverifiedOrigin.userMessage
-                        }
-                        return nil
+            let answer = (error as? PersonalFactToolError)?.userMessage
+                ?? (error as? PersonalMemoryError).flatMap {
+                    if case .sourceCaptureMissing = $0 {
+                        return PersonalFactToolError.unverifiedOrigin.userMessage
                     }
-                    ?? "I couldn't check your saved facts just now. Please try again.",
-                source: nil
+                    return nil
+                }
+                ?? "I couldn't check your saved facts just now. Please try again."
+            assistant = .personalAnswer(answer, source: nil)
+            showIsland(LiveActivityContent.failureStatus)
+            recordExchange(user: capture.shipped, reply: answer,
+                           requestID: requestID, session: session)
+            await recordTurn(
+                .personalFactAnswer(
+                    key: intent.key,
+                    revision: nil,
+                    sourceTurn: nil
+                ),
+                captureID: capture.id,
+                requestID: requestID,
+                session: session
             )
+            guard isCurrent(requestID, session: session) else { return }
             await finishTurn(requestID: requestID)
         }
     }
@@ -1019,9 +1456,10 @@ final class HomeViewModel: ObservableObject {
         return reply
     }
 
-    private func handle(_ reply: Conversation.Reply, requestID: UUID, userText: String? = nil) async {
-        guard responseID == requestID else { return }
+    private func handle(_ reply: Conversation.Reply, requestID: UUID, userText: String? = nil,
+                        captureID: UUID? = nil) async {
         let session = actionSession
+        guard isCurrent(requestID, session: session) else { return }
         let personalWrite = conversation.plan.allSatisfy {
             $0.tool == ToolName.remember || $0.tool == ToolName.forget
         }
@@ -1029,17 +1467,48 @@ final class HomeViewModel: ObservableObject {
         case .ask(let prompt), .confirm(let prompt):
             let canConfirm = conversation.waiting == .confirm
             assistant = .proposed(conversation.plan, prompt: prompt, canConfirm: canConfirm)
-            if !personalWrite {
+            if personalWrite {
+                if let call = conversation.plan.first {
+                    let metadata = await personalFactReceipt(
+                        for: call, requestID: requestID, session: session
+                    )
+                    guard isCurrent(requestID, session: session) else { return }
+                    if let captureID, let metadata {
+                        await recordTurn(
+                            .personalFactQuestion(
+                                key: metadata.key,
+                                revision: metadata.revision,
+                                sourceTurn: metadata.sourceTurn
+                            ),
+                            captureID: captureID,
+                            requestID: requestID,
+                            session: session
+                        )
+                    } else {
+                        notice = "Piko showed the result, but could not save this conversation turn."
+                    }
+                } else {
+                    notice = "Piko showed the result, but could not save this conversation turn."
+                }
+                guard isCurrent(requestID, session: session) else { return }
+            } else {
                 recordExchange(user: userText ?? actionRequest ?? "", reply: prompt,
                                requestID: requestID, session: session)
+                if let captureID {
+                    await recordTurn(.question(prompt), captureID: captureID,
+                                     requestID: requestID, session: session)
+                    guard isCurrent(requestID, session: session) else { return }
+                }
             }
             await speak(prompt)
             // The user may have tapped Do it or Discard while Piko was speaking.
-            guard responseID == requestID, case .proposed = assistant, conversation.isWaiting else { return }
+            guard isCurrent(requestID, session: session),
+                  case .proposed = assistant, conversation.isWaiting else { return }
             await listen(followUp: true, requestID: requestID)
         case .run(let ack):
             await execute(conversation.plan, ack: ack, requestID: requestID,
-                          userText: userText ?? actionRequest ?? "")
+                          userText: userText ?? actionRequest ?? "",
+                          captureID: captureID ?? actionCaptureID)
         case .cancelled(let message):
             assistant = nil
             notice = message
@@ -1047,11 +1516,22 @@ final class HomeViewModel: ObservableObject {
                 recordExchange(user: userText ?? actionRequest ?? "", reply: message,
                                requestID: requestID, session: session)
             }
+            if let captureID {
+                let persisted = await recordTurn(
+                    .cancellation(message), captureID: captureID,
+                    requestID: requestID, session: session
+                )
+                guard isCurrent(requestID, session: session) else { return }
+                if !persisted {
+                    notice = "\(message) Piko could not save this conversation turn."
+                }
+            }
             conversation = Conversation()
             actionRequest = nil
             actionSession = nil
+            actionCaptureID = nil
             await speak(message)
-            guard responseID == requestID else { return }
+            guard responseID == requestID, !Task.isCancelled else { return }
             await listen(followUp: true, requestID: requestID)
         }
     }
@@ -1068,18 +1548,81 @@ final class HomeViewModel: ObservableObject {
         ["no", "no thanks", "cancel", "not now", "dismiss"].contains(cardAnswer(text))
     }
 
-    func dismissProposalCard(_ id: UUID) {
+    func dismissProposalCard(_ id: UUID, invalidateTransition: Bool = true) {
         guard proposalCard?.id == id else { return }
+        if invalidateTransition {
+            responseTask?.cancel()
+            cancelProposalWork()
+            resetResponseID()
+            responseTask = nil
+            followUpPolicy.endVoiceTurn()
+            usesVoiceFollowUp = false
+            voiceSession.end()
+        }
         proposalCard = nil
         if case .contextProposals = assistant { assistant = nil; engineCaption = nil }
     }
 
-    func saveProposalCard(_ id: UUID, voice: Bool = false, requestID: UUID? = nil) async {
-        guard let card = proposalCard, card.id == id else { return }
-        for item in card.items where item.status == .pending {
-            await saveProposal(id, row: item.id)
+    private func cancelProposalWork() {
+        proposalTask?.cancel()
+        proposalTask = nil
+        proposalTaskID = nil
+    }
+
+    private func trackProposalWork(_ operation: @escaping @MainActor () async -> Void) async {
+        cancelProposalWork()
+        let id = UUID()
+        let task = Task { @MainActor in await operation() }
+        proposalTaskID = id
+        proposalTask = task
+        let transition = responseTransition
+        await withTaskCancellationHandler {
+            await task.value
+        } onCancel: {
+            task.cancel()
+            transition.rotate()
         }
-        guard let updated = proposalCard, updated.id == id else { return }
+        if proposalTaskID == id {
+            proposalTask = nil
+            proposalTaskID = nil
+        }
+    }
+
+    func saveProposalCard(_ id: UUID, voice: Bool = false, requestID: UUID? = nil,
+                          captureID: UUID? = nil, userText: String? = nil) async {
+        await trackProposalWork { [weak self] in
+            await self?.performSaveProposalCard(
+                id,
+                voice: voice,
+                requestID: requestID,
+                captureID: captureID,
+                userText: userText
+            )
+        }
+    }
+
+    private func performSaveProposalCard(
+        _ id: UUID,
+        voice: Bool,
+        requestID: UUID?,
+        captureID: UUID?,
+        userText: String?
+    ) async {
+        guard let card = proposalCard, card.id == id else { return }
+        let transitionID = requestID ?? responseID
+        for item in card.items where item.status == .pending {
+            await applyProposal(
+                id, row: item.id, resolution: nil,
+                requestID: requestID, captureID: captureID
+            )
+            if let requestID {
+                guard isCurrent(requestID, session: card.session) else { return }
+            } else {
+                guard responseID == transitionID, !Task.isCancelled else { return }
+            }
+        }
+        guard responseID == transitionID, !Task.isCancelled,
+              let updated = proposalCard, updated.id == id else { return }
         let saved = updated.items.filter { $0.status == .saved }.count
         let failed = updated.items.filter { if case .failed = $0.status { return true }; return false }.count
         let changed = updated.items.filter { $0.status == .conflict || $0.changed }.count
@@ -1088,8 +1631,30 @@ final class HomeViewModel: ObservableObject {
                        changed > 0 ? "Review \(changed) changes on the card." : nil]
             .compactMap { $0 }.joined(separator: " ")
         if !updated.items.contains(where: { $0.status == .pending || $0.status == .conflict }) {
-            dismissProposalCard(id)
+            dismissProposalCard(id, invalidateTransition: false)
             assistant = .answer(message)
+            recordExchange(
+                user: userText ?? updated.items.map { $0.proposal.sourceTurn.text }
+                    .joined(separator: "\n"),
+                reply: message,
+                requestID: requestID ?? responseID,
+                session: updated.session
+            )
+            let receiptCaptureID = captureID
+                ?? updated.items.first?.proposal.sourceTurn.session
+            if let receiptCaptureID {
+                await recordTurn(
+                    .answer(message),
+                    captureID: receiptCaptureID,
+                    requestID: requestID,
+                    session: updated.session
+                )
+                if let requestID {
+                    guard isCurrent(requestID, session: updated.session) else { return }
+                } else {
+                    guard responseID == transitionID, !Task.isCancelled else { return }
+                }
+            }
         }
         if voice {
             await speak(message)
@@ -1103,21 +1668,35 @@ final class HomeViewModel: ObservableObject {
     }
 
     func saveProposal(_ id: UUID, row: UUID) async {
-        await applyProposal(id, row: row, resolution: nil)
+        await trackProposalWork { [weak self] in
+            await self?.applyProposal(
+                id, row: row, resolution: nil, requestID: nil, captureID: nil
+            )
+        }
     }
 
     func resolveProposal(_ id: UUID, row: UUID, decision: ContextOrganizer.Resolution) async {
-        await applyProposal(id, row: row, resolution: decision)
+        await trackProposalWork { [weak self] in
+            await self?.applyProposal(
+                id, row: row, resolution: decision, requestID: nil, captureID: nil
+            )
+        }
     }
 
     private func applyProposal(_ id: UUID, row: UUID,
-                               resolution: ContextOrganizer.Resolution?) async {
+                               resolution: ContextOrganizer.Resolution?,
+                               requestID: UUID?, captureID: UUID?) async {
         guard let card = proposalCard, card.id == id,
               card.session == nil || card.session == voiceSession.owner || voiceSession.owner == nil,
               let item = card.items.first(where: { $0.id == row }),
               resolution != nil ? item.status == .conflict : item.status == .pending else { return }
+        let transitionID = requestID ?? responseID
+        if let requestID {
+            guard isCurrent(requestID, session: card.session) else { return }
+        }
         voiceSession.clearEvidence()
         let organizer = ContextOrganizer(memory: app.memory)
+        var receipt: ToolOutcome?
         do {
             let outcome: ContextOrganizer.Outcome
             if let resolution {
@@ -1127,17 +1706,32 @@ final class HomeViewModel: ObservableObject {
             }
             guard proposalCard?.id == id,
                   let index = proposalCard?.items.firstIndex(where: { $0.id == row }) else { return }
+            if let requestID {
+                guard isCurrent(requestID, session: card.session) else { return }
+            } else {
+                guard responseID == transitionID, !Task.isCancelled else { return }
+            }
             switch outcome {
             case .saved, .unchanged:
                 proposalCard?.items[index].status = .saved
-                if case .saved = outcome,
-                   companionPreferences.shouldPresentRoutine(.completion), isCompanionActive {
-                    isCelebrating = true
-                    celebrationTask?.cancel()
-                    celebrationTask = Task { [weak self] in
-                        guard let delay = self?.celebrationDelay else { return }
-                        do { try await Task.sleep(for: delay) } catch { return }
-                        self?.isCelebrating = false
+                if case .saved = outcome {
+                    receipt = ToolOutcome(
+                        call: ToolCall(
+                            id: item.id,
+                            tool: "memory.fact.set",
+                            text: item.proposal.key,
+                            sourceCaptureID: item.proposal.sourceTurn.session
+                        ),
+                        status: .done("Saved context fact")
+                    )
+                    if companionPreferences.shouldPresentRoutine(.completion), isCompanionActive {
+                        isCelebrating = true
+                        celebrationTask?.cancel()
+                        celebrationTask = Task { [weak self] in
+                            guard let delay = self?.celebrationDelay else { return }
+                            do { try await Task.sleep(for: delay) } catch { return }
+                            self?.isCelebrating = false
+                        }
                     }
                 }
             case .conflict:
@@ -1150,9 +1744,25 @@ final class HomeViewModel: ObservableObject {
         } catch {
             guard proposalCard?.id == id,
                   let index = proposalCard?.items.firstIndex(where: { $0.id == row }) else { return }
+            guard responseID == transitionID, !Task.isCancelled else { return }
             proposalCard?.items[index].status = .failed("Could not save this fact. Try again later.")
         }
         if let proposalCard { assistant = .contextProposals(proposalCard) }
+        if let receipt {
+            let receiptCaptureID = captureID ?? item.proposal.sourceTurn.session
+            await recordTurn(
+                .tool(receipt),
+                captureID: receiptCaptureID,
+                requestID: requestID,
+                session: card.session
+            )
+            if let requestID {
+                guard isCurrent(requestID, session: card.session) else { return }
+            } else {
+                guard responseID == transitionID, !Task.isCancelled,
+                      proposalCard?.id == id else { return }
+            }
+        }
     }
 
     private func restageProposal(_ id: UUID, row: UUID, item: ProposalCard.Item) async {
@@ -1180,14 +1790,37 @@ final class HomeViewModel: ObservableObject {
         #endif
     }
 
-    private func execute(_ plan: [ToolCall], ack: String, requestID: UUID, userText: String) async {
-        guard responseID == requestID, plan == conversation.plan,
+    /// Hands the request to the queued-ask path, so opening Piko re-runs it on Home. The Island says
+    /// "Open to finish" until that queued ask expires. Nothing ran, so there is no outcome to record.
+    private func holdForHome(_ request: String) {
+        app.queueAskForHome(request)
+        conversation = Conversation()
+        actionRequest = nil
+        actionHomeRequest = nil
+        actionSession = nil
+        actionCaptureID = nil
+        assistant = nil
+        engineCaption = nil
+        app.showOffScreenTurn(LiveActivityContent.finishStatus)
+    }
+
+    private func execute(_ plan: [ToolCall], ack: String, requestID: UUID, userText: String,
+                         captureID: UUID?) async {
+        let session = actionSession
+        guard isCurrent(requestID, session: session), plan == conversation.plan,
               plan.allSatisfy({ !conversation.requiresConfirmation($0) || conversation.isConfirmed($0) }) else {
             notice = "That action needs a fresh confirmation."
             return
         }
-        let confirmed = conversation.confirmedPlan
-        let session = actionSession
+        // The user left while the turn was deciding: what needs the screen or a permission prompt
+        // waits for Home, the way a Siri ask does. Background-capable steps still run.
+        if !app.isOnScreen, let request = actionRequest,
+           ToolGrants.backgroundRoute(for: plan, authorization: OffScreenAuthorization.current()) == .queueForHome {
+            holdForHome(actionHomeRequest ?? request)
+            return
+        }
+        let decided = conversation
+        let receiptCaptureID = captureID ?? actionCaptureID
         let personalWrite = plan.allSatisfy {
             $0.tool == ToolName.remember || $0.tool == ToolName.forget
         }
@@ -1198,7 +1831,8 @@ final class HomeViewModel: ObservableObject {
         isExecutingTools = true
         defer { isExecutingTools = false }
         assistant = .thinking
-        let outcomes = await app.harness.run(plan, approve: { confirmed.contains($0) })
+        // Exactly the steps of this plan the user confirmed or lets Piko do without asking.
+        let outcomes = await app.harness.run(plan, approve: { decided.isApproved($0) })
         guard isCurrent(requestID, session: session) else { return }
         if !personalWrite, outcomes.contains(where: {
             if case .done = $0.status { true } else { false }
@@ -1214,7 +1848,38 @@ final class HomeViewModel: ObservableObject {
         conversation = Conversation()
         actionRequest = nil
         actionSession = nil
+        actionCaptureID = nil
         assistant = .done(outcomes)
+        if let receiptCaptureID {
+            for outcome in outcomes {
+                if personalWrite,
+                   let metadata = await personalFactReceipt(
+                        for: outcome.call, requestID: requestID, session: session
+                   ) {
+                    await recordTurn(
+                        .personalFactTool(
+                            outcome,
+                            key: metadata.key,
+                            revision: metadata.revision,
+                            sourceTurn: metadata.sourceTurn
+                        ),
+                        captureID: receiptCaptureID,
+                        requestID: requestID,
+                        session: session
+                    )
+                } else {
+                    await recordTurn(
+                        .tool(outcome),
+                        captureID: receiptCaptureID,
+                        requestID: requestID,
+                        session: session
+                    )
+                }
+                guard isCurrent(requestID, session: session) else { return }
+            }
+        } else {
+            notice = "Piko showed the result, but could not save this conversation turn."
+        }
         let allDone = !outcomes.isEmpty && outcomes.count == plan.count
             && outcomes.allSatisfy { if case .done = $0.status { true } else { false } }
         if allDone, companionPreferences.shouldPresentRoutine(.completion), isCompanionActive {
@@ -1234,7 +1899,7 @@ final class HomeViewModel: ObservableObject {
             await speak(allDone ? (memoryOutcome ?? (ack == "Saved." ? "Saved." : "Done."))
                                 : "Some of that didn’t work. Have a look.")
         }
-        guard responseID == requestID else { return }
+        guard isCurrent(requestID, session: session) else { return }
         isExecutingTools = false
         if allDone {
             await listen(followUp: true, requestID: requestID)
@@ -1257,30 +1922,40 @@ final class HomeViewModel: ObservableObject {
         isBusy = true
         defer { isBusy = false }
         let requestID = UUID()
-        responseID = requestID
+        responseTask?.cancel()
+        proposalTask?.cancel()
+        setResponseID(requestID)
         followUpPolicy.endVoiceTurn()
         usesVoiceFollowUp = false
         voiceSession.end()
         if clarification?.session != nil { clarification = nil }
         actionSession = nil
         captureStartupTask?.cancel()
-        responseTask?.cancel()
-        responseTask = nil
-        await stopListeningQuietly()
-        if let reply = await hear("yes", requestID: requestID) {
-            await handle(reply, requestID: requestID)
+        let captureID = actionCaptureID
+        let task = Task { [weak self] in
+            guard let self else { return }
+            await self.stopListeningQuietly()
+            guard let reply = await self.hear("yes", requestID: requestID) else { return }
+            await self.handle(reply, requestID: requestID, captureID: captureID)
         }
+        responseTask = task
+        let transition = responseTransition
+        await withTaskCancellationHandler {
+            await task.value
+        } onCancel: {
+            task.cancel()
+            transition.rotate()
+        }
+        if responseID == requestID { responseTask = nil }
     }
 
     func dismissAssistant(engaged: Bool = false) {
-        guard !isExecutingTools else {
-            followUpPolicy.endVoiceTurn()
-            usesVoiceFollowUp = false
-            voiceSession.end()
-            clarification = nil
-            actionSession = nil
-            notice = "The approved action is finishing. Its result will stay visible."
-            return
+        let wasExecutingTools = isExecutingTools
+        let completedActionWasVisible: Bool
+        if case .done = assistant {
+            completedActionWasVisible = true
+        } else {
+            completedActionWasVisible = false
         }
         if let assistant {
             switch assistant {
@@ -1289,22 +1964,32 @@ final class HomeViewModel: ObservableObject {
             default: break
             }
         }
-        responseID = UUID()
+        responseTask?.cancel()
+        cancelProposalWork()
+        resetResponseID()
         followUpPolicy.endVoiceTurn()
         usesVoiceFollowUp = false
         voiceSession.end()
         clarification = nil
         actionRequest = nil
         actionSession = nil
+        actionCaptureID = nil
         captureStartupTask?.cancel()
-        responseTask?.cancel()
+        responseTask = nil
         celebrationTask?.cancel()
         isCelebrating = false
         speaker.stop()
         conversation = Conversation()
         proposalCard = nil
-        assistant = nil
-        engineCaption = nil
+        if wasExecutingTools && completedActionWasVisible {
+            // The external result crossed its completion boundary before cancellation.
+        } else {
+            assistant = nil
+            engineCaption = nil
+        }
+        if wasExecutingTools {
+            notice = "The approved action may finish after dismissal. Check its destination before retrying."
+        }
         let cleanupID = responseID
         let captureID = captureStartupID
         Task {
@@ -1326,10 +2011,12 @@ final class HomeViewModel: ObservableObject {
     /// Ends the visible part of a turn: nothing left in the Dynamic Island or on the Lock Screen.
     private func finishTurn(requestID: UUID) async {
         guard responseID == requestID else { return }
+        responseTransition.rotate()
         followUpPolicy.endVoiceTurn()
         if let session = voiceSession.owner {
             if clarification?.session == session { clarification = nil }
             if actionSession == session { actionSession = nil }
+            if actionCaptureID != nil { actionCaptureID = nil }
             voiceSession.end()
         }
         pauseWatch?.cancel()
@@ -1340,6 +2027,12 @@ final class HomeViewModel: ObservableObject {
     func selectSkin(_ skin: Skin) {
         SkinSelection.apply(skin, via: app.channel)
         self.skin = skin
+    }
+
+    /// A running Live Activity keeps its colour; the next one starts in this one.
+    func selectTint(_ tint: PikoTint) {
+        TintSelection.apply(tint, via: app.channel)
+        self.tint = tint
     }
 
     private func prepareSession() async throws {
@@ -1488,8 +2181,7 @@ struct ArmView: View {
                         .padding(.bottom, 30)
                         Spacer(minLength: 0)
                         if model.isCompanionActive {
-                            CompanionPet(model: model, room: theme.ground,
-                                         isActive: isPetVisible && !showSetup)
+                            CompanionPet(model: model, isActive: isPetVisible && !showSetup)
                                 .frame(width: 172, height: 215)
                                 .onScrollVisibilityChange(threshold: 0.1) { isPetVisible = $0 }
                                 .accessibilityIdentifier("companion.pet")
@@ -1516,7 +2208,12 @@ struct ArmView: View {
             .toolbarVisibility(.hidden, for: .navigationBar)
             .sheet(isPresented: $showSetup) { OnboardingView(isPresented: $showSetup) }
             .onChange(of: model.text) { _, _ in copiedText = nil }
-            .onAppear { isHomeVisible = true }
+            .onAppear {
+                isHomeVisible = true
+                if scenePhase != .background {
+                    model.prewarmDecisionModel()
+                }
+            }
             .onDisappear {
                 isHomeVisible = false
                 model.setCompanionActive(false)
@@ -1600,10 +2297,12 @@ struct ArmView: View {
                     } label: {
                         Label(copiedText == model.text ? "Copied" : "Copy",
                               systemImage: copiedText == model.text ? "checkmark" : "doc.on.doc")
+                            .labelStyle(.iconOnly)
                     }
                     .buttonStyle(.pikoQuiet)
                     ShareLink(item: model.text) {
                         Label("Share", systemImage: "square.and.arrow.up")
+                            .labelStyle(.iconOnly)
                     }
                     .buttonStyle(.pikoQuiet)
                     Spacer(minLength: 0)
@@ -1786,6 +2485,9 @@ struct ArmView: View {
                     .foregroundStyle(theme.ink)
                     .submitLabel(.send)
                     .focused($isTypingRequest)
+                    .onChange(of: isTypingRequest) { _, focused in
+                        if focused { model.prewarmDecisionModel() }
+                    }
                     .disabled(!model.canSubmitRequest)
                     .onSubmit { sendTypedRequest() }
                     .accessibilityIdentifier("home.request")
@@ -1856,20 +2558,11 @@ struct ArmView: View {
 
 private struct CompanionPet: View {
     @ObservedObject var model: HomeViewModel
-    @ObservedObject private var activity: VoiceActivityModel
-    let room: Color
     let isActive: Bool
 
-    init(model: HomeViewModel, room: Color, isActive: Bool) {
-        self.model = model
-        self.room = room
-        self.isActive = isActive
-        _activity = ObservedObject(wrappedValue: model.activity)
-    }
-
     var body: some View {
-        PikoPetView(activity: model.petActivity, loudness: activity.level(),
-                    isActive: model.isCompanionActive && isActive, room: room, onPat: model.patPiko)
+        CompanionFace(activity: model.petActivity, tint: model.tint,
+                      isActive: model.isCompanionActive && isActive, onPat: model.patPiko)
     }
 }
 

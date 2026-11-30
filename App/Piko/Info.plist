@@ -16,14 +16,37 @@
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
 	<string>$(MARKETING_VERSION)</string>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>dev.shreyansh.Piko</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>piko</string>
+			</array>
+		</dict>
+	</array>
 	<key>CFBundleVersion</key>
 	<string>$(CURRENT_PROJECT_VERSION)</string>
+	<key>LSApplicationQueriesSchemes</key>
+	<array>
+		<string>shortcuts</string>
+		<string>maps</string>
+		<string>mailto</string>
+	</array>
+	<key>NSAlarmKitUsageDescription</key>
+	<string>Piko starts the timers you ask for on this iPhone. You can make it ask first in Piko's settings.</string>
+	<key>NSAppleMusicUsageDescription</key>
+	<string>Piko plays the songs or playlists you ask for from your library. You can make it ask first in Piko's settings.</string>
 	<key>NSCalendarsFullAccessUsageDescription</key>
-	<string>Piko checks your calendar for clashes and adds events only after you say yes.</string>
+	<string>Piko checks your calendar for clashes and adds the events you ask for. You can make it ask first in Piko's settings.</string>
+	<key>NSContactsUsageDescription</key>
+	<string>Piko looks up the contacts you ask for, to draft a message or email. You can make it ask first in Piko's settings.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Piko turns what you say into text. Audio never leaves this phone.</string>
 	<key>NSRemindersFullAccessUsageDescription</key>
-	<string>Piko saves the reminders you tell it about to Reminders, only when you tap Save.</string>
+	<string>Piko adds the reminders you ask for. You can make it ask first in Piko's settings.</string>
 	<key>NSSupportsLiveActivities</key>
 	<true/>
 	<key>UIBackgroundModes</key>

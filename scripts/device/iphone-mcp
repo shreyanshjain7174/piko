@@ -1,0 +1,465 @@
+#!/usr/bin/env python3
+"""Dependency-free stdio MCP server (JSON-RPC 2.0, MCP 2025-06-18) wrapping scripts/device/iphone."""
+
+import base64
+import json
+import math
+import os
+import re
+import signal
+import subprocess
+import sys
+import tempfile
+
+PROTOCOL_VERSION = "2025-06-18"
+SERVER_INFO = {"name": "iphone-use", "version": "0.1.0"}
+CLI_PATH = os.path.join(os.path.dirname(os.path.realpath(__file__)), "iphone")
+CLI_TIMEOUT = 60
+MAX_SCREENSHOT_HEIGHT = 800
+
+TOOLS = [
+    {
+        "name": "iphone_open",
+        "description": (
+            "Open and focus macOS iPhone Mirroring and return the phone window "
+            "geometry in points. The iPhone must be locked and nearby."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {},
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "iphone_screenshot",
+        "description": (
+            "Capture the iPhone Mirroring window as a PNG image. Downscales the "
+            "image to at most 800 px tall with sips to keep the payload small; "
+            "tap and swipe coordinates still use phone points."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {},
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "iphone_elements",
+        "description": (
+            "Screenshot the iPhone Mirroring window and run Vision text recognition "
+            "to list visible text with its centre (x, y) and bounding box in phone "
+            "points, sorted top-to-bottom then left-to-right."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "json": {
+                    "type": "boolean",
+                    "description": "Return a JSON array instead of plain text lines (default false).",
+                }
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "iphone_tap",
+        "description": (
+            "Tap at phone point coordinates (x, y) from the top-left of the Mirroring "
+            "window using a 100 ms press. Coordinates must satisfy 0 <= x < width and "
+            "0 <= y < height. For system alerts, tap the lower half of a button."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "x": {"type": "number", "minimum": 0, "description": "Horizontal coordinate in phone points."},
+                "y": {"type": "number", "minimum": 0, "description": "Vertical coordinate in phone points."},
+            },
+            "required": ["x", "y"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "iphone_tap_text",
+        "description": (
+            "Find visible text on the mirrored iPhone screen (case-insensitive: exact, "
+            "then whole-word/phrase boundary, then substring) and tap its centre. "
+            "Substring-only hits require nth; returns an error with candidates if not "
+            "found or ambiguous."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "text": {"type": "string", "description": "Visible text to find and tap."},
+                "nth": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "1-based index to pick a specific match when multiple exist.",
+                },
+            },
+            "required": ["text"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "iphone_type",
+        "description": "Type text into the currently focused field on the iPhone. Tap a text field first.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "text": {"type": "string", "description": "Text to type."},
+            },
+            "required": ["text"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "iphone_scroll",
+        "description": (
+            "Scroll the mirrored iPhone using scroll-wheel events at phone point (x, y) "
+            "(defaults to screen centre). Positive dy moves down the page; negative dy moves up."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "dy": {"type": "integer", "description": "Scroll delta in pixels (positive scrolls down)."},
+                "x": {"type": "number", "minimum": 0, "description": "Optional horizontal point coordinate."},
+                "y": {"type": "number", "minimum": 0, "description": "Optional vertical point coordinate."},
+            },
+            "required": ["dy"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "iphone_swipe",
+        "description": "Swipe from (x1, y1) to (x2, y2) in phone points (each point must satisfy 0 <= x < width, 0 <= y < height).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "x1": {"type": "number", "minimum": 0, "description": "Start X in phone points."},
+                "y1": {"type": "number", "minimum": 0, "description": "Start Y in phone points."},
+                "x2": {"type": "number", "minimum": 0, "description": "End X in phone points."},
+                "y2": {"type": "number", "minimum": 0, "description": "End Y in phone points."},
+            },
+            "required": ["x1", "y1", "x2", "y2"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "iphone_key",
+        "description": "Send a navigation or editing key to iPhone Mirroring.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "key": {
+                    "type": "string",
+                    "enum": ["home", "switcher", "spotlight", "return", "esc", "delete"],
+                    "description": "Key to send.",
+                }
+            },
+            "required": ["key"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "iphone_launch",
+        "description": "Open an app by name through Spotlight on the mirrored iPhone.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "app": {"type": "string", "description": "App name to launch."},
+            },
+            "required": ["app"],
+            "additionalProperties": False,
+        },
+    },
+]
+
+
+TOOL_NAMES = {t["name"] for t in TOOLS}
+
+
+def is_number(val):
+    return isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(val)
+
+
+def is_int(val):
+    return isinstance(val, int) and not isinstance(val, bool)
+
+
+def check_point_nonneg(x, y, label):
+    if not (is_number(x) and is_number(y)):
+        return "{} requires finite numeric coordinates".format(label)
+    if x < 0 or y < 0:
+        return "{} point ({}, {}) outside phone window: coordinates must satisfy 0 <= x < width and 0 <= y < height".format(
+            label, x, y
+        )
+    return None
+
+
+def text_result(text, is_error=False):
+    res = {"content": [{"type": "text", "text": text}]}
+    if is_error:
+        res["isError"] = True
+    return res
+
+
+def run_cmd(cmd, timeout=CLI_TIMEOUT):
+    try:
+        proc = subprocess.Popen(
+            cmd,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            start_new_session=True,
+        )
+    except OSError as exc:
+        return None, "failed to run {}: {}".format(cmd[0], exc)
+
+    try:
+        out_bytes, err_bytes = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        try:
+            proc.communicate(timeout=5)
+        except Exception:
+            pass
+        return None, "command timed out after {}s: {}".format(timeout, " ".join(cmd))
+
+    stdout = out_bytes.decode("utf-8", errors="replace")
+    stderr = err_bytes.decode("utf-8", errors="replace")
+
+    if proc.returncode != 0:
+        parts = [p.strip() for p in (stderr, stdout) if p and p.strip()]
+        msg = "\n".join(parts) if parts else "command exited with status {}".format(proc.returncode)
+        return None, msg
+
+    return stdout.strip(), None
+
+
+def handle_screenshot():
+    with tempfile.TemporaryDirectory(prefix="iphone-mcp-") as tmp_dir:
+        out_path = os.path.join(tmp_dir, "shot.png")
+        stdout, err = run_cmd([CLI_PATH, "shot", out_path])
+        if err is not None:
+            return text_result(err, is_error=True)
+
+        if not os.path.isfile(out_path):
+            return text_result("screenshot file was not created", is_error=True)
+
+        sips_out, sips_err = run_cmd(["sips", "-g", "pixelHeight", out_path])
+        if sips_err is not None:
+            return text_result("sips failed: {}".format(sips_err), is_error=True)
+
+        m = re.search(r"pixelHeight:\s*(\d+)", sips_out or "")
+        if m and int(m.group(1)) > MAX_SCREENSHOT_HEIGHT:
+            _, rs_err = run_cmd(["sips", "--resampleHeight", str(MAX_SCREENSHOT_HEIGHT), out_path])
+            if rs_err is not None:
+                return text_result("sips downscale failed: {}".format(rs_err), is_error=True)
+
+        try:
+            with open(out_path, "rb") as f:
+                data = base64.b64encode(f.read()).decode("ascii")
+        except OSError as exc:
+            return text_result("failed to read screenshot: {}".format(exc), is_error=True)
+
+        content = [{"type": "image", "data": data, "mimeType": "image/png"}]
+        size_match = re.search(r"(\d+x\d+pt)", stdout or "")
+        if size_match:
+            content.append({
+                "type": "text",
+                "text": "{} (image downscaled to at most {} px tall; use phone points for coordinates)".format(
+                    size_match.group(1), MAX_SCREENSHOT_HEIGHT
+                ),
+            })
+        return {"content": content}
+
+
+def handle_tool_call(name, arguments):
+    if arguments is None:
+        arguments = {}
+    if not isinstance(arguments, dict):
+        return text_result("arguments must be an object", is_error=True)
+
+    if name == "iphone_open":
+        out, err = run_cmd([CLI_PATH, "open"])
+        return text_result(err, is_error=True) if err is not None else text_result(out or "ok")
+
+    if name == "iphone_screenshot":
+        return handle_screenshot()
+
+    if name == "iphone_elements":
+        cmd = [CLI_PATH, "elements"]
+        if arguments.get("json"):
+            cmd.append("--json")
+        out, err = run_cmd(cmd)
+        return text_result(err, is_error=True) if err is not None else text_result(out or "")
+
+    if name == "iphone_tap":
+        x, y = arguments.get("x"), arguments.get("y")
+        err = check_point_nonneg(x, y, "iphone_tap")
+        if err is not None:
+            return text_result(err, is_error=True)
+        out, err = run_cmd([CLI_PATH, "tap", str(x), str(y)])
+        return text_result(err, is_error=True) if err is not None else text_result(out or "tapped {},{}".format(x, y))
+
+    if name == "iphone_tap_text":
+        text = arguments.get("text")
+        if not isinstance(text, str) or not text.strip():
+            return text_result("iphone_tap_text requires non-empty string text", is_error=True)
+        cmd = [CLI_PATH, "tap-text"]
+        if "nth" in arguments and arguments["nth"] is not None:
+            nth = arguments["nth"]
+            if not is_int(nth) or nth < 1:
+                return text_result("nth must be a positive integer (1-based)", is_error=True)
+            cmd.extend(["--nth", str(nth)])
+        cmd.extend(["--", text])
+        out, err = run_cmd(cmd)
+        return text_result(err, is_error=True) if err is not None else text_result(out or "ok")
+
+    if name == "iphone_type":
+        text = arguments.get("text")
+        if not isinstance(text, str):
+            return text_result("iphone_type requires string text", is_error=True)
+        out, err = run_cmd([CLI_PATH, "type", "--", text])
+        return text_result(err, is_error=True) if err is not None else text_result(out or "typed")
+
+    if name == "iphone_scroll":
+        dy = arguments.get("dy")
+        if not is_int(dy):
+            return text_result("iphone_scroll requires integer dy", is_error=True)
+        cmd = [CLI_PATH, "scroll", str(dy)]
+        has_x = "x" in arguments and arguments["x"] is not None
+        has_y = "y" in arguments and arguments["y"] is not None
+        if has_x != has_y:
+            return text_result("iphone_scroll requires both x and y when specifying a point", is_error=True)
+        if has_x and has_y:
+            x, y = arguments["x"], arguments["y"]
+            err = check_point_nonneg(x, y, "iphone_scroll")
+            if err is not None:
+                return text_result(err, is_error=True)
+            cmd.extend([str(x), str(y)])
+        out, err = run_cmd(cmd)
+        return text_result(err, is_error=True) if err is not None else text_result(out or "scrolled {}".format(dy))
+
+    if name == "iphone_swipe":
+        x1, y1, x2, y2 = (arguments.get(k) for k in ("x1", "y1", "x2", "y2"))
+        for label, px, py in (("iphone_swipe start", x1, y1), ("iphone_swipe end", x2, y2)):
+            err = check_point_nonneg(px, py, label)
+            if err is not None:
+                return text_result(err, is_error=True)
+        out, err = run_cmd([CLI_PATH, "swipe", str(x1), str(y1), str(x2), str(y2)])
+        return text_result(err, is_error=True) if err is not None else text_result(out or "swiped")
+
+    if name == "iphone_key":
+        key = arguments.get("key")
+        valid = {"home", "switcher", "spotlight", "return", "esc", "delete"}
+        if not isinstance(key, str) or key not in valid:
+            return text_result("iphone_key requires key in: {}".format(", ".join(sorted(valid))), is_error=True)
+        out, err = run_cmd([CLI_PATH, "key", key])
+        return text_result(err, is_error=True) if err is not None else text_result(out or "sent key {}".format(key))
+
+    if name == "iphone_launch":
+        app = arguments.get("app")
+        if not isinstance(app, str) or not app.strip():
+            return text_result("iphone_launch requires non-empty string app", is_error=True)
+        out, err = run_cmd([CLI_PATH, "launch", app])
+        return text_result(err, is_error=True) if err is not None else text_result(out or "launched {}".format(app))
+
+    return text_result("unknown tool: {}".format(name), is_error=True)
+
+
+def write_message(msg):
+    sys.stdout.write(json.dumps(msg, separators=(",", ":")) + "\n")
+    sys.stdout.flush()
+
+
+def handle_message(msg):
+    if not isinstance(msg, dict):
+        return {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Invalid Request"}}
+
+    method = msg.get("method")
+    msg_id = msg.get("id")
+    is_notification = "id" not in msg
+
+    if is_notification:
+        # Notifications (e.g. notifications/initialized) must not receive a response.
+        return None
+
+    if method == "initialize":
+        return {
+            "jsonrpc": "2.0",
+            "id": msg_id,
+            "result": {
+                "protocolVersion": PROTOCOL_VERSION,
+                "capabilities": {"tools": {}},
+                "serverInfo": SERVER_INFO,
+            },
+        }
+
+    if method == "ping":
+        return {"jsonrpc": "2.0", "id": msg_id, "result": {}}
+
+    if method == "tools/list":
+        return {"jsonrpc": "2.0", "id": msg_id, "result": {"tools": TOOLS}}
+
+    if method == "tools/call":
+        params = msg.get("params")
+        if not isinstance(params, dict) or not isinstance(params.get("name"), str):
+            return {
+                "jsonrpc": "2.0",
+                "id": msg_id,
+                "error": {"code": -32602, "message": "Invalid params: tools/call requires string name"},
+            }
+        tool_name = params["name"]
+        if tool_name not in TOOL_NAMES:
+            return {
+                "jsonrpc": "2.0",
+                "id": msg_id,
+                "error": {"code": -32602, "message": "Unknown tool: {}".format(tool_name)},
+            }
+        result = handle_tool_call(tool_name, params.get("arguments"))
+        return {"jsonrpc": "2.0", "id": msg_id, "result": result}
+
+    return {
+        "jsonrpc": "2.0",
+        "id": msg_id,
+        "error": {"code": -32601, "message": "Method not found: {}".format(method)},
+    }
+
+
+def main():
+    for raw_bytes in sys.stdin.buffer:
+        line = raw_bytes.decode("utf-8", errors="replace").strip()
+        if not line:
+            continue
+        try:
+            msg = json.loads(line)
+        except json.JSONDecodeError as exc:
+            write_message({
+                "jsonrpc": "2.0",
+                "id": None,
+                "error": {"code": -32700, "message": "Parse error: {}".format(exc)},
+            })
+            continue
+
+        try:
+            resp = handle_message(msg)
+        except Exception as exc:
+            if isinstance(msg, dict) and "id" in msg:
+                resp = {
+                    "jsonrpc": "2.0",
+                    "id": msg["id"],
+                    "error": {"code": -32603, "message": "Internal error: {}".format(exc)},
+                }
+            else:
+                resp = None
+
+        if resp is not None:
+            write_message(resp)
+
+
+if __name__ == "__main__":
+    main()

@@ -8,6 +8,16 @@ options:
 packages:
   Piko:
     path: ..
+  # PikoBench only (DEBUG developer tool); never linked into Piko or its extensions.
+  mlx-swift-lm:
+    url: https://github.com/ml-explore/mlx-swift-lm
+    minorVersion: 3.32.3
+  swift-huggingface:
+    url: https://github.com/huggingface/swift-huggingface
+    from: 0.9.0
+  swift-transformers:
+    url: https://github.com/huggingface/swift-transformers
+    from: 1.3.0
 
 settings:
   base:
@@ -54,8 +64,16 @@ targets:
         UILaunchScreen: {}                   # without this iOS letterboxes the app into a compatibility window
         UIBackgroundModes: [audio]           # CONSTRAINTS C3 — keeps the armed session alive
         NSMicrophoneUsageDescription: "Piko turns what you say into text. Audio never leaves this phone."
-        NSCalendarsFullAccessUsageDescription: "Piko checks your calendar for clashes and adds events only after you say yes."
-        NSRemindersFullAccessUsageDescription: "Piko saves the reminders you tell it about to Reminders, only when you tap Save."
+        NSCalendarsFullAccessUsageDescription: "Piko checks your calendar for clashes and adds the events you ask for. You can make it ask first in Piko's settings."
+        NSRemindersFullAccessUsageDescription: "Piko adds the reminders you ask for. You can make it ask first in Piko's settings."
+        NSContactsUsageDescription: "Piko looks up the contacts you ask for, to draft a message or email. You can make it ask first in Piko's settings."
+        NSAlarmKitUsageDescription: "Piko starts the timers you ask for on this iPhone. You can make it ask first in Piko's settings."
+        NSAppleMusicUsageDescription: "Piko plays the songs or playlists you ask for from your library. You can make it ask first in Piko's settings."
+        LSApplicationQueriesSchemes: [shortcuts, maps, mailto]
+        # piko://confirm from the Dynamic Island only brings Piko to the front.
+        CFBundleURLTypes:
+          - CFBundleURLName: dev.shreyansh.Piko
+            CFBundleURLSchemes: [piko]
         NSSupportsLiveActivities: true
     entitlements:
       path: Piko/Piko.entitlements
@@ -146,6 +164,29 @@ targets:
       properties:
         com.apple.security.application-groups: [group.dev.piko.shared]
 
+  # Developer benchmark app: AFM, on-device MLX and remote models through Piko's scored
+  # decision benchmark. Debug only (DecisionBenchmark is #if DEBUG). Not embedded in Piko.
+  PikoBench:
+    type: application
+    platform: iOS
+    sources: [PikoBench]
+    settings:
+      base:
+        TARGETED_DEVICE_FAMILY: "1"
+        PRODUCT_BUNDLE_IDENTIFIER: dev.shreyansh.PikoBench
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: PikoBench
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+    dependencies:
+      - package: Piko
+        products: [PikoKit, PikoBrain]
+      - package: mlx-swift-lm
+        products: [MLXLLM, MLXLMCommon, MLXFoundationModels, MLXHuggingFace]
+      - package: swift-huggingface
+        product: HuggingFace
+      - package: swift-transformers
+        product: Tokenizers
+
 schemes:
   Piko:
     build:
@@ -165,3 +206,9 @@ schemes:
     build:
       targets:
         PikoWidgets: all
+  PikoBench:
+    build:
+      targets:
+        PikoBench: all
+    run:
+      config: Debug

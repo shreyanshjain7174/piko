@@ -75,9 +75,16 @@ package closure of the keyboard products; PikoMind must never reach the keyboard
 
 ### App-only memory storage
 
-`PikoMemory.SQLiteMemory(path:)` remains the `Memory`/`ItemStore` entry point. It delegates to
-the `PikoMind.SQLiteStore` actor at the same app-container `history.sqlite` URL. There is no
-second database, new package dependency, or change to `EphemeralMemory`.
+`PikoMind.SQLiteStore` is the single app-only local record. It stores each capture's user turn,
+assistant turns, tool receipts, facts, entities and embeddings in the same `history.sqlite`.
+`PikoMemory.SQLiteMemory(path:)` remains only the `Memory`/`ItemStore` adapter at that URL.
+
+Retrieval is bounded, not a growing prompt. Assistant and tool appends check cancellation and
+the active capture, then use a one-time commit permit through SQLite `COMMIT`. `PublishingMemory`
+does not expose those turns to the keyboard. The keyboard reads only an isolated, bounded,
+versioned fact snapshot and never opens the database. Deleting a capture cascades through
+`results_forget` to all turns in that capture session. No parallel database or receipt schema
+is created.
 
 Schema version 1 uses SQLite `user_version`. The only migration is shipped version 0 → final
 version 1. Opening an unversioned file adds `turns`, `facts`, `entities` and `embeddings`,
@@ -115,16 +122,28 @@ The nonthrowing compatibility operations retain best-effort behavior and print s
 
 ### Quiet-sidekick companion
 
-The native 3D character lives in `App/Piko/Pet`, using RealityKit's virtual `nonAR` mode.
-It starts no camera or microphone session. `PikoUI` and the keyboard do not import RealityKit.
-Pure finite motion in `PikoKit/PikoPetMotion.swift` maps actual listening, thinking, speaking
-and completion state to the pet. Reduce Motion freezes idle motion. Home passes scroll,
-scene and presentation visibility; the renderer tears down its view and update tasks when inactive.
+Piko is one minimal face, `PikoUI/PikoFace.swift`: a round head and two oval eyes joined by a
+smile curve, drawn in a plain `Canvas` with no image assets. The user picks its colour in
+Settings › Piko colour (`PikoTint`, white by default). It is saved in the shared state beside the
+skin, and a new Live Activity takes it as an attribute. Mood changes only the expression.
+`PikoKit/PikoMood.swift` maps the real state to a mood: the Island and Lock Screen from the
+session phase, assistant turn and beat; Home from listening, thinking, speaking and done.
+On Home, a `TimelineView` breathes and blinks the face; it pauses when Home is off screen or
+Reduce Motion is on. A tap pats Piko (`PikoPatState`). The keyboard draws no character.
 
 Voice and typed requests share the existing `Conversation` and `ToolHarness`. Typed input is
 recorded as user text without re-dictating or rewriting it. A typed clarification never starts
-voice capture. External actions still wait for the existing confirmation. Results and errors
-remain visible even when Quiet mode or learned habits suppress routine speech and celebration.
+voice capture. External actions confirm unless the user lets Piko do them without asking
+(Settings › Let Piko do without asking; `ToolGrants`, app-only UserDefaults). Timers, music,
+Maps, contact lookup, reminders, calendar events and message/email drafts are allowed by default;
+shortcuts are not, and memory writes always confirm. Message and email drafts still stop at the
+system sheet's Send. Off screen (Siri, background Talk), allowed tools that need no screen run at
+once; ones that open another app or a sheet, or would ask for a permission for the first time,
+wait for Home and the Island says "Open to finish". A Home turn that finishes after the user left
+follows the same rule. Off-screen calendar events get the same clash check as Home once calendar
+access is granted.
+Results and errors remain visible even when Quiet mode or learned habits suppress routine
+speech and celebration.
 Superseded planning responses cannot run after dismissal. An already-approved action that is
 finishing is not presented as cancelled.
 Capture startup is separately owned and cancelled across permission, preparation, activity and

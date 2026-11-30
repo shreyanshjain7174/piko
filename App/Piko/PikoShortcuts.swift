@@ -16,5 +16,23 @@ struct PikoShortcuts: AppShortcutsProvider {
             shortTitle: "Arm Piko keyboard",
             systemImageName: "mic.fill"
         )
+        AppShortcut(
+            intent: AskPikoIntent(),
+            phrases: ["Ask \(.applicationName)", "Ask \(.applicationName) something"],
+            shortTitle: "Ask Piko",
+            systemImageName: "sparkles"
+        )
+        AppShortcut(
+            intent: SavePikoNoteIntent(),
+            phrases: ["Save a note in \(.applicationName)", "Note in \(.applicationName)"],
+            shortTitle: "Save Piko note",
+            systemImageName: "note.text"
+        )
+        AppShortcut(
+            intent: SearchPikoMemoryIntent(),
+            phrases: ["Search \(.applicationName) memory", "Look up in \(.applicationName)"],
+            shortTitle: "Search Piko memory",
+            systemImageName: "magnifyingglass"
+        )
     }
 }

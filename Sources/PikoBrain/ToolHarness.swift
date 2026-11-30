@@ -7,6 +7,11 @@ public struct ToolOutcome: Sendable, Equatable {
     }
     public var call: ToolCall
     public var status: Status
+
+    public init(call: ToolCall, status: Status) {
+        self.call = call
+        self.status = status
+    }
 }
 
 /// Runs a plan safely: only registered tools, at most `maxSteps`, and anything that changes
@@ -36,20 +41,33 @@ public struct ToolHarness: Sendable {
     public func run(_ plan: [ToolCall], approve: @Sendable (ToolCall) async -> Bool) async -> [ToolOutcome] {
         var outcomes: [ToolOutcome] = []
         for call in plan.prefix(maxSteps) {
+            guard !Task.isCancelled else { break }
             guard let tool = tools[call.tool] else {
                 outcomes.append(.init(call: call, status: .skipped("Piko can't do that yet")))
                 continue
             }
-            if tool.descriptor.risk == .external || call.tool == ToolName.remember || call.tool == ToolName.forget,
-               !(await approve(call)) {
-                outcomes.append(.init(call: call, status: .skipped("Not approved")))
-                continue
+            if tool.descriptor.risk == .external || call.tool == ToolName.remember || call.tool == ToolName.forget {
+                let approved = await approve(call)
+                guard !Task.isCancelled else { break }
+                if !approved {
+                    outcomes.append(.init(call: call, status: .skipped("Not approved")))
+                    continue
+                }
             }
             do {
-                outcomes.append(.init(call: call, status: .done(try await tool.run(call))))
+                let message = try await tool.run(call)
+                guard !Task.isCancelled else { break }
+                outcomes.append(.init(call: call, status: .done(message)))
             } catch let error as PersonalFactToolError {
+                guard !Task.isCancelled else { break }
                 outcomes.append(.init(call: call, status: .failed(error.userMessage)))
+            } catch let error as ToolActionError {
+                guard !Task.isCancelled else { break }
+                outcomes.append(.init(call: call, status: .failed(error.userMessage)))
+            } catch is CancellationError {
+                break
             } catch {
+                guard !Task.isCancelled else { break }
                 outcomes.append(.init(call: call, status: .failed("That didn't work")))
             }
         }
@@ -62,19 +80,23 @@ enum StepText {
     static let commandLeads = ["nudge me", "remind me", "ping me", "ask me", "check in with me", "check in"]
 
     static func tidy(_ text: String, tool: String, now: Date) -> String {
-        var text = SpokenDate.removing(from: text, now: now).text
+        var text = PlanRepair.timedTools.contains(tool)
+            ? SpokenDate.removing(from: text, now: now).text
+            : text.trimmingCharacters(in: .whitespacesAndNewlines)
         let lowered = text.lowercased()
         switch tool {
         case ToolName.shortcut:
-            for lead in ["run my ", "run the ", "run ", "my ", "the "] where text.lowercased().hasPrefix(lead) {
-                text = String(text.dropFirst(lead.count))
+            if let parsed = PhoneActionParser.shortcut(from: text) {
+                let name = RuleOrganizer.capitalized(parsed.name)
+                return parsed.input.map { "\(name): \($0)" } ?? name
             }
-            if text.lowercased().hasSuffix(" shortcut") { text = String(text.dropLast(" shortcut".count)) }
         case ToolName.checkIn:
             if let lead = commandLeads.first(where: lowered.hasPrefix) {
                 text = String(text.dropFirst(lead.count)).trimmingCharacters(in: .whitespaces)
                 if text.lowercased().hasPrefix("to ") { text = "Time " + text }
             }
+        case ToolName.message, ToolName.mail, ToolName.maps, ToolName.timer, ToolName.music, ToolName.contact:
+            return text.trimmingCharacters(in: .whitespacesAndNewlines)
         default:
             break
         }

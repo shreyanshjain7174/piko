@@ -77,11 +77,38 @@ public enum ToolName {
     public static let journal = "journal.save"
     public static let checkIn = "checkin.schedule"
     public static let shortcut = "shortcut.run"
+    public static let message = "message.compose"
+    public static let mail = "mail.compose"
+    public static let maps = "maps.open"
+    public static let timer = "timer.set"
+    public static let music = "music.play"
+    public static let contact = "contact.lookup"
     public static let search = "memory.search"
     public static let remember = "memory.remember"
     public static let forget = "memory.forget"
     /// Personal writes are intentionally absent: the model must never propose them.
-    public static let all = [reminder, calendar, note, journal, checkIn, shortcut, search]
+    public static let all = [
+        reminder, calendar, note, journal, checkIn, shortcut,
+        message, mail, maps, timer, music, contact, search,
+    ]
+}
+
+/// User-visible failures for phone/system action tools, surfaced directly by `ToolHarness`.
+public enum ToolActionError: Error, Equatable, Sendable {
+    case unavailable(String)
+    case accessDenied(String)
+    case invalidInput(String)
+    case notFound(String)
+
+    public var userMessage: String {
+        switch self {
+        case .unavailable(let message),
+             .accessDenied(let message),
+             .invalidInput(let message),
+             .notFound(let message):
+            message
+        }
+    }
 }
 
 /// User-visible failures of an explicit, confirmed personal-memory action.

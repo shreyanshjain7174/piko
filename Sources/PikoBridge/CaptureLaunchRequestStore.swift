@@ -31,6 +31,8 @@ public struct CaptureLaunchRequestStore: Sendable {
     }
 
     /// Returns only a recent request. An expired request is removed so it cannot fire later.
+    /// `maxAge` is the Talk window; a request that carries its own `lifetime` (a queued Siri ask)
+    /// uses that instead, so the Talk rule is unchanged.
     public func pending(
         now: Date = .now,
         maxAge: TimeInterval = 30
@@ -40,7 +42,7 @@ public struct CaptureLaunchRequestStore: Sendable {
             return nil
         }
 
-        guard now.timeIntervalSince(request.createdAt) <= maxAge else {
+        guard now.timeIntervalSince(request.createdAt) <= (request.lifetime ?? maxAge) else {
             clear(id: request.id)
             return nil
         }

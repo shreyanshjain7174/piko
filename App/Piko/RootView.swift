@@ -51,14 +51,20 @@ private struct PikoRootContent: View {
             }
         }
         .pikoThemed(model.skin)
+        .environment(\.pikoTint, model.tint)
         .task(id: scenePhase) {
             model.setCompanionActive(scenePhase == .active && selection == .home)
             guard scenePhase == .active else { return }
+            model.prewarmDecisionModel()
             await model.observe()
         }
         .onChange(of: selection) { _, screen in
             model.refresh()
             model.setCompanionActive(scenePhase == .active && screen == .home)
+        }
+        .onChange(of: model.canSubmitRequest) { _, canSubmit in
+            // A queued ask that arrived while Home was busy runs once Home is free.
+            if canSubmit { Task { await app.handlePendingAsk() } }
         }
         .onAppear {
             let homeTab = $selection
@@ -66,6 +72,14 @@ private struct PikoRootContent: View {
                 homeTab.wrappedValue = .home
                 await model?.talk()
             }
+            app.onConfirmRequested = { homeTab.wrappedValue = .home }
+            app.onAskRequested = { [weak model] text, accepted in
+                // Busy: leave the ask queued; the canSubmitRequest change above retries it.
+                guard let model, model.canSubmitRequest else { return }
+                homeTab.wrappedValue = .home
+                _ = await model.submitTypedRequest(text, accepted: accepted)
+            }
+            Task { await app.handlePendingAsk() }
         }
     }
 }
@@ -129,12 +143,34 @@ private struct SettingsView: View {
                 }
 
                 Section {
-                    SkinPicker(selection: model.skin, phase: model.phase) { model.selectSkin($0) }
+                    ForEach(ToolGrants.grantable, id: \.self) { tool in
+                        Toggle(ToolGrants.label(for: tool), isOn: Binding(
+                            get: { model.toolGrants.allows(tool) },
+                            set: { model.setToolGrant(tool, allowed: $0) }
+                        ))
+                    }
+                } header: {
+                    Text("Let Piko do without asking")
+                } footer: {
+                    Text("Turned off, Piko asks first. Messages and emails still wait for your Send. Changes to what Piko remembers about you always ask.")
+                }
+
+                Section {
+                    SkinPicker(selection: model.skin) { model.selectSkin($0) }
                         .listRowInsets(EdgeInsets(top: 16, leading: 16, bottom: 16, trailing: 16))
                 } header: {
                     Text("Pick your Piko")
                 } footer: {
                     Text("Piko’s look colours the whole app and the Piko keyboard.")
+                }
+
+                Section {
+                    TintPicker(selection: model.tint) { model.selectTint($0) }
+                        .listRowInsets(EdgeInsets(top: 14, leading: 16, bottom: 14, trailing: 16))
+                } header: {
+                    Text("Piko colour")
+                } footer: {
+                    Text("The colour of Piko’s face on Home, in the Dynamic Island and on the Lock Screen. A Live Activity already showing keeps its colour until the next one starts.")
                 }
 
                 Section {
@@ -217,9 +253,9 @@ private struct SettingsView: View {
 /// Four Pikos side by side; the chosen one sits on Piko's own colour. Choosing repaints the app.
 private struct SkinPicker: View {
     let selection: Skin
-    let phase: SessionPhase
     let onSelect: (Skin) -> Void
     @Environment(\.pikoTheme) private var theme
+    @Environment(\.pikoTint) private var tint
 
     var body: some View {
         HStack(spacing: 8) {
@@ -229,7 +265,7 @@ private struct SkinPicker: View {
                     withAnimation(.easeInOut(duration: 0.35)) { onSelect(skin) }
                 } label: {
                     VStack(spacing: 8) {
-                        PikoFace(phase: chosen ? .armed : .idle, skin: skin)
+                        PikoFace(mood: chosen ? .done : .rest, tint: tint)
                             .frame(height: 58)
                         Text(skin.displayName)
                             .font(.subheadline.weight(chosen ? .bold : .medium))
@@ -243,6 +279,45 @@ private struct SkinPicker: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel("\(skin.displayName): \(skin.tagline)")
                 .accessibilityAddTraits(chosen ? .isSelected : [])
+            }
+        }
+        .sensoryFeedback(.selection, trigger: selection)
+    }
+}
+
+/// Piko's face colour: four round swatches with their names. White is the default.
+private struct TintPicker: View {
+    let selection: PikoTint
+    let onSelect: (PikoTint) -> Void
+    @Environment(\.pikoTheme) private var theme
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 8) {
+            ForEach(PikoTint.allCases, id: \.self) { tint in
+                let chosen = tint == selection
+                Button {
+                    onSelect(tint)
+                } label: {
+                    VStack(spacing: 8) {
+                        Circle()
+                            .fill(tint.faceFill)
+                            .overlay(Circle().strokeBorder(theme.ink3.opacity(0.5), lineWidth: 1))
+                            .frame(width: 36, height: 36)
+                            .padding(4)
+                            .overlay(Circle().strokeBorder(chosen ? theme.accent : .clear, lineWidth: 2.5))
+                        Text(tint.displayName)
+                            .font(.footnote.weight(chosen ? .bold : .medium))
+                            .foregroundStyle(chosen ? theme.ink : theme.ink2)
+                            .multilineTextAlignment(.center)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(tint.displayName)
+                .accessibilityAddTraits(chosen ? .isSelected : [])
+                .accessibilityIdentifier("settings.tint.\(tint.rawValue)")
             }
         }
         .sensoryFeedback(.selection, trigger: selection)

@@ -11,7 +11,9 @@ enum PlanRepair {
         "hmm", "hm", "um", "umm", "uh", "uhh", "er", "ah", "oh", "okay", "ok", "so", "yeah", "yes", "like",
         "well", "cancel", "nothing", "never", "mind", "basically", "anyway", "right", "alright",
     ]
-    private static let leadingJoins = ["and also ", "and then ", "and ", "also ", "but ", "so ", "then ", "plus "]
+    static let clauseJoinWords = ["then", "also", "plus"]
+    private static let leadingJoins = ["and also ", "and then ", "and ", "but ", "so "]
+        + clauseJoinWords.map { "\($0) " }
     private static let corrections = ["no actually", "no,", "no ", "sorry", "i mean", "actually", "wait"]
     private static let ideaCues = ["idea", "app idea", "an idea", "random thought", "thought", "what if"]
 

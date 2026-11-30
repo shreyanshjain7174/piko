@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import PikoKit
+@_spi(PikoMemoryPersistence) @testable import PikoKit
 @testable import PikoBrain
 
 @Test("session goes stale without a heartbeat")
@@ -120,5 +120,75 @@ func sessionStateWithAgentRoundTrip() throws {
 func everyProfileHasNonEmptyStyleHint() {
     for profile in Profile.allCases {
         #expect(!profile.styleHint.isEmpty, "\(profile.rawValue) styleHint must not be empty")
+    }
+}
+
+private final class CommitTestResult: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: (any Error)?
+
+    func store(_ error: (any Error)?) {
+        lock.lock()
+        value = error
+        lock.unlock()
+    }
+
+    var error: (any Error)? {
+        lock.lock()
+        defer { lock.unlock() }
+        return value
+    }
+}
+
+@Test("a transition invalidation waits for an in-flight receipt commit")
+func memoryTurnCommitPermitSerializesCommitAndInvalidation() throws {
+    let invalidationAttempted = DispatchSemaphore(value: 0)
+    let permit = MemoryTurnCommitPermit()
+    let token = permit.token()
+    let enteredCommit = DispatchSemaphore(value: 0)
+    let releaseCommit = DispatchSemaphore(value: 0)
+    let commitFinished = DispatchSemaphore(value: 0)
+    let invalidationFinished = DispatchSemaphore(value: 0)
+    let commitResult = CommitTestResult()
+
+    DispatchQueue.global().async {
+        do {
+            try token.commit {
+                enteredCommit.signal()
+                releaseCommit.wait()
+            }
+            commitResult.store(nil)
+        } catch {
+            commitResult.store(error)
+        }
+        commitFinished.signal()
+    }
+    guard enteredCommit.wait(timeout: .now() + 1) == .success else {
+        Issue.record("The receipt commit did not enter the permit")
+        releaseCommit.signal()
+        return
+    }
+
+    DispatchQueue.global().async {
+        invalidationAttempted.signal()
+        permit.invalidate()
+        invalidationFinished.signal()
+    }
+    #expect(invalidationAttempted.wait(timeout: .now() + 1) == .success)
+    #expect(invalidationFinished.wait(timeout: .now()) == .timedOut)
+
+    releaseCommit.signal()
+    #expect(commitFinished.wait(timeout: .now() + 1) == .success)
+    #expect(commitResult.error == nil)
+    #expect(invalidationFinished.wait(timeout: .now() + 1) == .success)
+
+    #expect(throws: CancellationError.self) {
+        try token.commit {}
+    }
+
+    let stale = permit.token()
+    permit.invalidate()
+    #expect(throws: CancellationError.self) {
+        try stale.commit {}
     }
 }

@@ -14,6 +14,11 @@
       "command": "npx",
       "args": ["-y", "@kimsungwhee/apple-docs-mcp@latest"],
       "description": "Apple Developer documentation, WWDC sessions, code samples."
+    },
+    "iphone": {
+      "command": "python3",
+      "args": ["scripts/device/iphone-mcp"],
+      "description": "Drive a real iPhone through macOS iPhone Mirroring (screenshots, Vision OCR, taps, scrolling). Needs no code signing."
     }
   }
 }

@@ -3,90 +3,105 @@ import SwiftUI
 @testable import PikoUI
 import PikoKit
 
-@Test("PikoFace init wires phase and skin")
-func targetIsWired() {
-    let face = PikoFace(phase: .idle, skin: .cute)
-    #expect(face.phase == .idle)
-    #expect(face.skin == .cute)
-}
+@Suite("Piko's face")
+struct PikoFaceTests {
+    private let box = CGRect(x: 0, y: 0, width: PikoFace.viewBox, height: PikoFace.viewBox)
 
-/// Resolves a `Color` to sRGB components so hex-table values can be compared exactly.
-private func rgba(_ color: Color) -> (r: Double, g: Double, b: Double) {
-    let resolved = color.resolve(in: .init())
-    return (Double(resolved.red), Double(resolved.green), Double(resolved.blue))
-}
-
-private func expectHex(_ color: Color, _ hex: (UInt8, UInt8, UInt8), epsilon: Double = 0.004) {
-    let (r, g, b) = rgba(color)
-    let expected = (Double(hex.0) / 255.0, Double(hex.1) / 255.0, Double(hex.2) / 255.0)
-    #expect(abs(r - expected.0) < epsilon)
-    #expect(abs(g - expected.1) < epsilon)
-    #expect(abs(b - expected.2) < epsilon)
-}
-
-@Test("Skin.palette matches web/index.html's exact per-skin hex table")
-func paletteMatchesHexTable() {
-    expectHex(Skin.cute.palette.bodyFill, (0xFF, 0xCF, 0x5C))
-    expectHex(Skin.cute.palette.bodyStroke, (0xF0, 0xAE, 0x33))
-    expectHex(Skin.cute.palette.blush, (0xFF, 0x8D, 0x6B))
-    expectHex(Skin.cute.palette.spark, (0x7C, 0xCB, 0xE2))
-    expectHex(Skin.cute.palette.onPiko, (0x2A, 0x1F, 0x00))
-
-    expectHex(Skin.cool.palette.bodyFill, (0x6B, 0x8C, 0xFF))
-    expectHex(Skin.cool.palette.bodyStroke, (0x3D, 0x5F, 0xE0))
-    expectHex(Skin.cool.palette.blush, (0x22, 0xD3, 0xEE))
-    expectHex(Skin.cool.palette.spark, (0x22, 0xD3, 0xEE))
-    expectHex(Skin.cool.palette.onPiko, (0x08, 0x12, 0x2E))
-
-    expectHex(Skin.hero.palette.bodyFill, (0xF5, 0xC5, 0x42))
-    expectHex(Skin.hero.palette.bodyStroke, (0xC9, 0x92, 0x2A))
-    expectHex(Skin.hero.palette.blush, (0xE4, 0x52, 0x3E))
-    expectHex(Skin.hero.palette.spark, (0x5B, 0x4B, 0xD6))
-    expectHex(Skin.hero.palette.onPiko, (0x2A, 0x1C, 0x00))
-
-    expectHex(Skin.sparkle.palette.bodyFill, (0xFF, 0xB4, 0xD4))
-    expectHex(Skin.sparkle.palette.bodyStroke, (0xF1, 0x77, 0xAC))
-    expectHex(Skin.sparkle.palette.blush, (0xFF, 0x6F, 0xA8))
-    expectHex(Skin.sparkle.palette.spark, (0xC6, 0xA6, 0xFF))
-    expectHex(Skin.sparkle.palette.onPiko, (0x3A, 0x0A, 0x22))
-}
-
-@Test("SessionPhase.faceState matches the plan's eye/mouth mapping table")
-func faceStateMapping() {
-    #expect(SessionPhase.idle.faceState.eye == .open)
-    #expect(SessionPhase.idle.faceState.mouth == .idle)
-
-    #expect(SessionPhase.armed.faceState.eye == .wide)
-    #expect(SessionPhase.armed.faceState.mouth == .idle)
-
-    #expect(SessionPhase.capturing.faceState.eye == .wide)
-    #expect(SessionPhase.capturing.faceState.mouth == .open)
-
-    #expect(SessionPhase.tidying.faceState.eye == .open)
-    #expect(SessionPhase.tidying.faceState.mouth == .think)
-}
-
-@Test("Only the cool skin suppresses eyes")
-func coolSkinSuppressesEyes() {
-    #expect(Skin.cute.showsEyes)
-    #expect(!Skin.cool.showsEyes)
-    #expect(Skin.hero.showsEyes)
-    #expect(Skin.sparkle.showsEyes)
-}
-
-@Test("Beat 0 is each phase's resting face, so the app's screens are unchanged")
-func beatZeroIsTheRestingFace() {
-    for phase: SessionPhase in [.idle, .armed, .capturing, .tidying] {
-        #expect(phase.pose(beat: 0) == PikoPose(phase.faceState.eye, phase.faceState.mouth))
+    private func ink(_ mood: PikoMood) -> [PikoFace.Mark] {
+        PikoFace.marks(for: mood).filter { $0.paint == .ink }
     }
-}
 
-@Test("Beats loop, and a waiting Piko blinks and glances")
-func beatsLoopAndLive() {
-    let armed = SessionPhase.armed
-    #expect(armed.pose(beat: armed.poses.count) == armed.pose(beat: 0))
-    #expect(armed.pose(beat: -1) == armed.pose(beat: armed.poses.count - 1))
-    #expect(armed.poses.contains { $0.eye == .closed })
-    #expect(armed.poses.contains { $0.gaze != 0 })
-    #expect(SessionPhase.idle.poses.count == 1)
+    private func eyes(_ mood: PikoMood) -> [PikoFace.Mark] {
+        Array(ink(mood).suffix(2))
+    }
+
+    @Test("PikoFace init wires mood and tint, white by default")
+    func initWires() {
+        let face = PikoFace(mood: .thinking, tint: .babyPink)
+        #expect(face.mood == .thinking)
+        #expect(face.tint == .babyPink)
+        #expect(PikoFace().tint == .white)
+        #expect(PikoFace().mood == .rest)
+    }
+
+    @Test("Every pose's head, eyes and smile, strokes included, stay inside the 100 × 100 box",
+          arguments: PikoMood.allCases)
+    func staysInsideTheBox(mood: PikoMood) {
+        for mark in PikoFace.marks(for: mood) {
+            let core: CGRect
+            if mark.paint == .glow, case .stroke(let width) = mark.style {
+                core = mark.path.boundingRect.insetBy(dx: -width / 2, dy: -width / 2)
+            } else {
+                core = mark.reach
+            }
+            #expect(box.contains(core), "\(mood) \(mark.paint) reaches \(core)")
+        }
+    }
+
+    @Test("Only listening glows, and its halo stays within a blur of the box")
+    func onlyListeningGlows() throws {
+        for mood in PikoMood.allCases {
+            let glows = PikoFace.marks(for: mood).filter { $0.paint == .glow }
+            #expect(glows.count == (mood == .listening ? 1 : 0), "\(mood)")
+        }
+        let glow = try #require(PikoFace.marks(for: .listening).first { $0.paint == .glow })
+        #expect(glow.style == .stroke(7))
+        #expect(box.insetBy(dx: -1, dy: -1).contains(glow.reach))
+        #expect(box.insetBy(dx: 0, dy: 5).contains(glow.reach.insetBy(dx: 5, dy: 0)))
+    }
+
+    @Test("The two eyes are joined by a smile curve except when sleepy")
+    func smileJoinsTheEyes() {
+        for mood in PikoMood.allCases {
+            #expect(ink(mood).count == (mood == .sleepy ? 2 : 3), "\(mood)")
+        }
+        let rest = ink(.rest)[0].path.boundingRect
+        let done = ink(.done)[0].path.boundingRect
+        #expect(rest.minX == 32 && rest.maxX == 68)
+        #expect(rest.maxY > 50, "curves down into a smile, not a straight line")
+        #expect(done.height > rest.height, "done smiles deeper")
+        #expect(ink(.blink)[0].path.boundingRect == rest)
+    }
+
+    @Test("Open eyes are ovals; listening's are taller")
+    func openEyes() {
+        for mood: PikoMood in [.rest, .listening, .thinking] {
+            #expect(eyes(mood).allSatisfy { $0.style == .fill }, "\(mood)")
+        }
+        #expect(eyes(.rest).map(\.path.boundingRect.height) == [13, 13])
+        #expect(eyes(.listening).map(\.path.boundingRect.height) == [15, 15])
+    }
+
+    @Test("Blink and sleepy shut the eyes; done turns them into happy arcs")
+    func shutAndHappyEyes() {
+        for mood: PikoMood in [.blink, .sleepy, .done] {
+            #expect(eyes(mood).allSatisfy { $0.style == .stroke(4) }, "\(mood)")
+        }
+        #expect(eyes(.blink).allSatisfy { $0.path.boundingRect.height < 0.01 })
+        #expect(eyes(.done).allSatisfy { $0.path.boundingRect.height > 1 })
+    }
+
+    @Test("Thinking tilts the head and glances to one side")
+    func thinkingTilts() {
+        let left = eyes(.thinking)[0].path.boundingRect
+        let right = eyes(.thinking)[1].path.boundingRect
+        #expect(left.midY > right.midY, "tilted -6°: the left eye drops")
+        let rest = eyes(.rest)
+        #expect(left.midX < rest[0].path.boundingRect.midX)
+        #expect(right.midX < rest[1].path.boundingRect.midX)
+    }
+
+    @Test("Ink is near-black, white on cool indigo; each tint has its own face colour")
+    func tintColours() {
+        func rgb(_ color: Color) -> [Float] {
+            let r = color.resolve(in: .init())
+            return [r.red, r.green, r.blue]
+        }
+        for tint in PikoTint.allCases where tint != .coolIndigo {
+            #expect(rgb(tint.ink).allSatisfy { $0 < 0.15 }, "\(tint)")
+        }
+        #expect(rgb(PikoTint.coolIndigo.ink) == [1, 1, 1])
+        #expect(Set(PikoTint.allCases.map { rgb($0.faceFill).map { Int($0 * 255) } }).count == 4)
+        #expect(rgb(PikoTint.white.faceFill).allSatisfy { $0 > 0.95 })
+    }
 }

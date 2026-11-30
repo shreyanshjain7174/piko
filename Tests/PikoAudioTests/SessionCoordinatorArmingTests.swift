@@ -144,7 +144,8 @@ struct SessionCoordinatorArmingTests {
                 phase: .idle,
                 heartbeat: priorHeartbeat,
                 skin: .hero,
-                profile: .agent))
+                profile: .agent,
+                tint: .coolIndigo))
 
             let coordinator = SessionCoordinator(
                 channel: channel,
@@ -156,12 +157,14 @@ struct SessionCoordinatorArmingTests {
             let armed = try #require(channel.readState())
             #expect(armed.profile == .agent)
             #expect(armed.skin == .hero)
+            #expect(armed.tint == .coolIndigo)
             #expect(armed.phase == .armed)
 
             await coordinator.disarm()
             let idle = try #require(channel.readState())
             #expect(idle.profile == .agent)
             #expect(idle.skin == .hero)
+            #expect(idle.tint == .coolIndigo)
             #expect(idle.phase == .idle)
         }
     }

@@ -8,6 +8,7 @@ actor PublishingMemory: Memory {
     typealias Writer = @Sendable (SuggestionSnapshot) throws -> Void
     private let underlying: SQLiteMemory
     private let writer: Writer
+    private let appendBeforeCommit: (@Sendable () -> Void)?
     private let snapshotStore: SuggestionSnapshotStore
     private var recentFacts: [String: MemoryFact] = [:]
     private var tail: Task<Void, Never>?
@@ -15,8 +16,10 @@ actor PublishingMemory: Memory {
     private var onPublishFailure: @Sendable (String) -> Void
 
     init(_ underlying: SQLiteMemory, suggestionsContainer: URL? = nil,
-         writer: Writer? = nil, onPublishFailure: @escaping @Sendable (String) -> Void = { _ in }) throws {
+         writer: Writer? = nil, onPublishFailure: @escaping @Sendable (String) -> Void = { _ in },
+         appendBeforeCommit: (@Sendable () -> Void)? = nil) throws {
         self.underlying = underlying
+        self.appendBeforeCommit = appendBeforeCommit
         let store: SuggestionSnapshotStore
         if let suggestionsContainer { store = SuggestionSnapshotStore(containerURL: suggestionsContainer) }
         else {
@@ -82,7 +85,28 @@ actor PublishingMemory: Memory {
     func search(_ query: String, limit: Int) async -> [CaptureResult] { await underlying.search(query, limit: limit) }
     func delete(_ id: UUID) async { await underlying.delete(id) }
     func appendTurn(session: UUID, role: MemoryTurn.Role, text: String, at: Date) async throws -> MemoryTurn {
-        try await underlying.appendTurn(session: session, role: role, text: text, at: at)
+        try Task.checkCancellation()
+        return try await underlying.appendTurn(session: session, role: role, text: text, at: at)
+    }
+    func appendTurn(
+        session: UUID,
+        role: MemoryTurn.Role,
+        text: String,
+        at: Date,
+        isCurrent: @escaping @Sendable () async -> Bool,
+        commitToken: MemoryTurnCommitToken
+    ) async throws -> MemoryTurn {
+        try Task.checkCancellation()
+        guard await isCurrent() else { throw CancellationError() }
+        return try await underlying.appendTurn(
+            session: session,
+            role: role,
+            text: text,
+            at: at,
+            isCurrent: isCurrent,
+            commitToken: commitToken,
+            beforeCommit: appendBeforeCommit
+        )
     }
     func captureTurn(forCapture id: UUID) async throws -> MemoryTurn { try await underlying.captureTurn(forCapture: id) }
     func turn(lsn: Int64) async throws -> MemoryTurn? { try await underlying.turn(lsn: lsn) }

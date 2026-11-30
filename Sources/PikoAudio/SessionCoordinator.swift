@@ -82,8 +82,15 @@ public final class SessionCoordinator: ArmedSession {
     }
 
     public func arm() async throws {
+        try await arm(fromSystemIntent: false)
+    }
+
+    /// `fromSystemIntent` is only for an AudioRecordingIntent's `perform()`, the one sanctioned
+    /// background start. The system can still refuse there; `audioSession.activate()` throws and
+    /// the caller continues in the foreground.
+    public func arm(fromSystemIntent: Bool) async throws {
         try Task.checkCancellation()
-        guard isForeground() else { throw PikoError.notForeground }
+        guard fromSystemIntent || isForeground() else { throw PikoError.notForeground }
         guard currentPhase == .idle else { return }
 
         sessionEpoch += 1
@@ -167,7 +174,7 @@ public final class SessionCoordinator: ArmedSession {
         }
     }
 
-    /// Phase and heartbeat are coordinator-owned. Profile and skin are user-owned
+    /// Phase and heartbeat are coordinator-owned. Profile, skin and tint are user-owned
     /// and must survive arm / heartbeat / disarm publications.
     private func writeChannelState(phase: SessionPhase, heartbeat: Date = .now) {
         let existing = channel.readState()
@@ -175,7 +182,8 @@ public final class SessionCoordinator: ArmedSession {
             phase: phase,
             heartbeat: heartbeat,
             skin: existing?.skin ?? .cute,
-            profile: existing?.profile ?? .message
+            profile: existing?.profile ?? .message,
+            tint: existing?.tint ?? .white
         ))
     }
 

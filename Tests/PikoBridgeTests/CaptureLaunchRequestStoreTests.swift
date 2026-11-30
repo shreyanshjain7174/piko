@@ -46,6 +46,39 @@ struct CaptureLaunchRequestStoreTests {
         #expect(store.pending(now: Date(timeIntervalSince1970: 110)) == nil)
     }
 
+    @Test func aQueuedSiriAskOutlivesTheTalkWindowButStillExpires() throws {
+        let container = try temporaryContainer()
+        defer { try? FileManager.default.removeItem(at: container) }
+
+        let store = CaptureLaunchRequestStore(containerURL: container)
+        let ask = CaptureLaunchRequest.ask("Text Riya I'm late", now: Date(timeIntervalSince1970: 100))
+        #expect(ask.lifetime == 600)
+        try store.write(ask)
+
+        #expect(store.pending(now: Date(timeIntervalSince1970: 400)) == ask)
+        #expect(store.pending(now: Date(timeIntervalSince1970: 400))?.ask == "Text Riya I'm late")
+        #expect(store.pending(now: Date(timeIntervalSince1970: 701)) == nil)
+        #expect(store.pending(now: Date(timeIntervalSince1970: 400)) == nil)
+    }
+
+    @Test func aTalkRequestFromAnOlderBuildStillDecodesWithTheThirtySecondRule() throws {
+        let container = try temporaryContainer()
+        defer { try? FileManager.default.removeItem(at: container) }
+
+        let request = CaptureLaunchRequest(createdAt: Date(timeIntervalSince1970: 100))
+        var json = try #require(
+            JSONSerialization.jsonObject(with: JSONEncoder().encode(request)) as? [String: Any]
+        )
+        json.removeValue(forKey: "ask")
+        json.removeValue(forKey: "lifetime")
+        try JSONSerialization.data(withJSONObject: json)
+            .write(to: container.appendingPathComponent(AppGroup.captureRequestFile))
+
+        let store = CaptureLaunchRequestStore(containerURL: container)
+        #expect(store.pending(now: Date(timeIntervalSince1970: 120)) == request)
+        #expect(store.pending(now: Date(timeIntervalSince1970: 131)) == nil)
+    }
+
     private func temporaryContainer() throws -> URL {
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent(UUID().uuidString, isDirectory: true)

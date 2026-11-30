@@ -13,6 +13,32 @@ private func temporaryDatabaseURL() -> URL {
     FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".sqlite")
 }
 
+private final class SQLiteAppendGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private let releaseCommit = DispatchSemaphore(value: 0)
+    private var hasArrived = false
+
+    func pauseAfterInsert() {
+        lock.lock()
+        hasArrived = true
+        lock.unlock()
+        releaseCommit.wait()
+    }
+
+    func waitUntilArrived() async {
+        for _ in 0..<1_000 {
+            let arrived = lock.withLock { hasArrived }
+            if arrived { return }
+            await Task.yield()
+        }
+        Issue.record("The conditional append never reached the after-insert hook")
+    }
+
+    func release() {
+        releaseCommit.signal()
+    }
+}
+
 private func assertRecordAndSearchRoundTrips(_ memory: some Memory) async {
     // Match by id, not full struct equality: createdAt round-trips through
     // timeIntervalSince1970 (REAL storage), which is not guaranteed bit-exact
@@ -252,5 +278,124 @@ func ephemeralDeleteMatches() async {
     await memory.delete(result.id)
 
     #expect(await memory.search("distinctive", limit: 10).isEmpty)
+}
+
+@Test("Conditional append rolls back an inserted turn when cancelled before commit")
+func cancelledAppendDoesNotCommit() async throws {
+    let path = temporaryDatabaseURL()
+    defer { try? FileManager.default.removeItem(at: path) }
+    let memory = try SQLiteMemory(path: path)
+    let capture = CaptureResult(raw: "pending", shipped: "pending")
+    await memory.record(capture)
+    let permit = MemoryTurnCommitPermit()
+    let gate = SQLiteAppendGate()
+    let task = Task {
+        return try await memory.appendTurn(
+            session: capture.id,
+            role: .assistant,
+            text: "late",
+            at: .now,
+            commitToken: permit.token(),
+            beforeCommit: { gate.pauseAfterInsert() }
+        )
+    }
+    await gate.waitUntilArrived()
+    task.cancel()
+    gate.release()
+
+    do {
+        _ = try await task.value
+        Issue.record("Expected a cancelled append")
+    } catch is CancellationError {}
+    let turns = try await memory.turns(in: capture.id, limit: 10)
+    #expect(turns.map(\.role) == [.user])
+}
+
+@Test("A stale token rolls back an uncommitted conditional append")
+func staleCommitTokenDoesNotCommit() async throws {
+    let path = temporaryDatabaseURL()
+    defer { try? FileManager.default.removeItem(at: path) }
+    let memory = try SQLiteMemory(path: path)
+    let capture = CaptureResult(raw: "pending", shipped: "pending")
+    await memory.record(capture)
+    let permit = MemoryTurnCommitPermit()
+    let token = permit.token()
+    permit.invalidate()
+
+    await #expect(throws: CancellationError.self) {
+        try await memory.appendTurn(
+            session: capture.id,
+            role: .assistant,
+            text: "stale",
+            at: .now,
+            commitToken: token
+        )
+    }
+    #expect(try await memory.turns(in: capture.id, limit: 10).map(\.role) == [.user])
+}
+
+@Test("Conditional append rolls back an inserted turn when cancelled before commit")
+func conditionalAppendRollsBackBeforeCommit() async throws {
+    let path = temporaryDatabaseURL()
+    defer { try? FileManager.default.removeItem(at: path) }
+    let memory = try SQLiteMemory(path: path)
+    let capture = CaptureResult(raw: "pending", shipped: "pending")
+    await memory.record(capture)
+    let gate = SQLiteAppendCommitGate()
+    let task = Task {
+        try await memory.appendTurn(
+            session: capture.id,
+            role: .assistant,
+            text: "late",
+            at: .now,
+            commitToken: MemoryTurnCommitPermit().token(),
+            beforeCommit: { gate.pause() }
+        )
+    }
+    await gate.waitUntilArrived()
+    task.cancel()
+    gate.release()
+
+    do {
+        _ = try await task.value
+        Issue.record("Expected cancellation before commit")
+    } catch is CancellationError {}
+    #expect(try await memory.turns(in: capture.id, limit: 10).map(\.role) == [.user])
+}
+
+private final class SQLiteAppendCommitGate: @unchecked Sendable {
+    private let condition = NSCondition()
+    private var didArrive = false
+    private var shouldRelease = false
+    private var observer: CheckedContinuation<Void, Never>?
+
+    func pause() {
+        condition.lock()
+        didArrive = true
+        observer?.resume()
+        observer = nil
+        while !shouldRelease { condition.wait() }
+        condition.unlock()
+    }
+
+    func waitUntilArrived() async {
+        await withCheckedContinuation { continuation in
+            condition.lock()
+            if didArrive {
+                condition.unlock()
+                continuation.resume()
+            } else {
+                observer = continuation
+                condition.unlock()
+            }
+        }
+    }
+
+    func release() {
+        condition.lock()
+        shouldRelease = true
+        condition.broadcast()
+        condition.unlock()
+    }
 }
 

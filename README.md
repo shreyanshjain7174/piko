@@ -1,10 +1,11 @@
 # Piko
 
-A cute, private personal-intelligence companion for iPhone. Press the Action Button (or the
-Control Center / Lock Screen control) and talk: Piko files reminders into Apple Reminders and
-notes and journal entries into Piko, and answers "what did I say about…?" from your own
-history. Free features run on-device; premium cloud features are planned as opt-in and paid.
-The Piko keyboard remains an optional extra for typing into other apps.
+Piko is an on-device agent layer for iPhone. It remembers your context, does the tasks you
+allow it to, asks before anything else, and keeps the core loop on the device.
+
+Piko is task-first: start with a spoken or typed request rather than transcription alone. Piko
+files approved reminders and notes, and answers questions from your local history. The Piko
+keyboard remains an optional way to type into other apps.
 
 Home follows a quiet-sidekick layout with a small native 3D Piko beside the work.
 Tap or stroke Piko for a reaction. Recording starts from the microphone control, not the pet.
@@ -25,10 +26,12 @@ Learning uses only the last 8 explicit responses per routine category, not other
 
 ## Status
 
-The eight original phases are code-complete, not beta-verified. Beta completion work compares
-Apple speech against native Swift/Core ML Whisper on an iPhone 17, with English including
-Indian English speech. Only one engine will ship after measured accuracy, latency, offline,
-and background-lifecycle acceptance. See `.planning/STATE.md` for evidence and open gates.
+The iOS on-device agent layer MVP is the current proof target. The task-first loop and
+personal-turn ledger are implemented, but their Simulator and physical-device runtime remain
+unverified. The eight original phases are code-complete, not beta-verified. Beta completion work
+compares Apple speech against native Swift/Core ML Whisper on an iPhone 17, with English including
+Indian English speech. Only one engine will ship after measured accuracy, latency, offline, and
+background-lifecycle acceptance. See `.planning/STATE.md` for evidence and open gates.
 
 Local Simulator checks exercise mocks; they do not prove recognition quality, background
 survival, keyboard memory, or Live Activity behavior on a physical phone. Password/secure

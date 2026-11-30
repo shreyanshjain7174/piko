@@ -1,6 +1,6 @@
 import Foundation
 import SQLite3
-import PikoKit
+@_spi(PikoMemoryPersistence) import PikoKit
 
 // SQLite's destructor macros are C preprocessor tokens the Clang importer does not expose to
 // Swift. This is the same bitcast pattern used by stephencelis/SQLite.swift's Statement.swift.
@@ -341,7 +341,9 @@ extension SQLiteStore: ItemStore {
 
 extension SQLiteStore {
     public func appendTurn(session: UUID, role: MemoryTurn.Role, text: String, at: Date) async throws -> MemoryTurn {
+        try Task.checkCancellation()
         try MemoryTurn.validate(text: text, at: at)
+        try Task.checkCancellation()
         try personalStatement("INSERT INTO turns (session,role,text,ts) VALUES (?,?,?,?)") { stmt in
             try bind(session.uuidString, at: 1, in: stmt)
             try bind(role.rawValue, at: 2, in: stmt)
@@ -350,6 +352,40 @@ extension SQLiteStore {
             try stepDone(stmt)
         }
         return MemoryTurn(lsn: sqlite3_last_insert_rowid(db), session: session, role: role, text: text, at: at)
+    }
+
+    public func appendTurn(
+        session: UUID,
+        role: MemoryTurn.Role,
+        text: String,
+        at: Date,
+        isCurrent: @escaping @Sendable () async -> Bool = { true },
+        commitToken: MemoryTurnCommitToken? = nil,
+        beforeCommit: (@Sendable () -> Void)? = nil
+    ) async throws -> MemoryTurn {
+        try Task.checkCancellation()
+        guard await isCurrent() else { throw CancellationError() }
+        try Task.checkCancellation()
+        try MemoryTurn.validate(text: text, at: at)
+        guard await isCurrent() else { throw CancellationError() }
+        try Task.checkCancellation()
+        let token = commitToken ?? MemoryTurnCommitPermit().token()
+        return try await withTaskCancellationHandler {
+            try personalTransaction(commitToken: token, beforeCommit: beforeCommit) {
+                try personalStatement("INSERT INTO turns (session,role,text,ts) VALUES (?,?,?,?)") { stmt in
+                    try bind(session.uuidString, at: 1, in: stmt)
+                    try bind(role.rawValue, at: 2, in: stmt)
+                    try bind(text, at: 3, in: stmt)
+                    try bind(at.timeIntervalSince1970, at: 4, in: stmt)
+                    try stepDone(stmt)
+                }
+                let lsn = sqlite3_last_insert_rowid(db)
+                try Task.checkCancellation()
+                return MemoryTurn(lsn: lsn, session: session, role: role, text: text, at: at)
+            }
+        } onCancel: {
+            token.invalidate()
+        }
     }
 
     public func captureTurn(forCapture id: UUID) async throws -> MemoryTurn {
@@ -779,11 +815,21 @@ extension SQLiteStore {
         }
     }
 
-    private func personalTransaction<T>(_ body: () throws -> T) throws -> T {
+    private func personalTransaction<T>(
+        commitToken: MemoryTurnCommitToken? = nil,
+        beforeCommit: (@Sendable () -> Void)? = nil,
+        _ body: () throws -> T
+    ) throws -> T {
         try executePersonal("BEGIN IMMEDIATE")
         do {
             let result = try body()
-            try executePersonal("COMMIT")
+            if let commitToken {
+                try commitToken.commit(beforeCommit: beforeCommit) {
+                    try executePersonal("COMMIT")
+                }
+            } else {
+                try executePersonal("COMMIT")
+            }
             return result
         } catch {
             let cause = error
