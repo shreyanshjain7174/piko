@@ -225,6 +225,16 @@ final class AppComposition {
                 await self?.liveActivityController.setTidying(isTidying)
             }
         }
+        captureCoordinator.onCaptureStarted = { [weak self] in
+            self?.prewarmDecisionModel(personality: .warm)
+        }
+    }
+
+    /// Prewarms the on-device decision model when Piko is active in the foreground.
+    /// Never prewarms from the background; `DecisionModelWarmer` throttles to once per 20 s.
+    func prewarmDecisionModel(personality: PikoPersonality) {
+        guard isOnScreen, decider is ModelDecider else { return }
+        DecisionModelWarmer.prewarm(personality: personality, tools: harness.actionDescriptors)
     }
 
     static func historyURL() throws -> URL {

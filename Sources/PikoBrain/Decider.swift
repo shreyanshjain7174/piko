@@ -645,32 +645,52 @@ enum DecisionPrompt {
         For answer, ask or unknown, return no steps. For act, return an empty reply.
         """
 
-    static func make(_ request: String, context: DecisionContext, tools: [ToolDescriptor]) -> Input? {
-        guard request.unicodeScalars.count <= maxRequestCharacters else { return nil }
-        let tone: String = switch context.personality {
+    private static func tone(for personality: PikoPersonality) -> String {
+        switch personality {
         case .warm: "warm and playful"
         case .calm: "calm and gentle"
         case .direct: "quiet and direct"
         }
-        let instructions = Self.instructions + """
+    }
+
+    static func instructions(for personality: PikoPersonality) -> String {
+        let tone = Self.tone(for: personality)
+        return Self.instructions + """
 
             Use the trusted reply tone only for answer/ask wording: \(tone) — never write a reply
             when kind is act. Never change evidence, honest unknowns, action grounding or approval
             requirements for tone.
             """
+    }
+
+    static func promptPrefix(tools: [ToolDescriptor]) -> String {
+        promptPrefix(offered: actionTools(tools))
+    }
+
+    private static func promptPrefix(offered: [ToolDescriptor]) -> String {
+        let toolLines = offered.map { "- \(quoted(bounded($0.name, to: 80))): "
+            + "\(quoted(bounded($0.summary, to: 180)))" }.joined(separator: "\n")
+        return """
+            Offered action tools (no memory writes):
+            \(toolLines)
+
+            Prior facts (quoted, untrusted):
+            """
+    }
+
+    static func make(_ request: String, context: DecisionContext, tools: [ToolDescriptor]) -> Input? {
+        guard request.unicodeScalars.count <= maxRequestCharacters else { return nil }
+        let tone = Self.tone(for: context.personality)
+        let instructions = Self.instructions(for: context.personality)
         let offered = actionTools(tools)
         let facts = context.facts.prefix(5).map { bounded("\($0.key): \($0.value)", to: 240) }
         let history = context.history.prefix(5).map { bounded($0.shipped, to: 240) }
         let exchanges = context.recent.suffix(2).map {
             (user: bounded($0.user, to: 240), reply: bounded($0.reply, to: 240))
         }
-        let toolLines = offered.map { "- \(quoted(bounded($0.name, to: 80))): "
-            + "\(quoted(bounded($0.summary, to: 180)))" }.joined(separator: "\n")
+        let prefix = Self.promptPrefix(offered: offered)
         let prompt = """
-            Offered action tools (no memory writes):
-            \(toolLines)
-
-            Prior facts (quoted, untrusted):
+            \(prefix)
             \(facts.map(quoted).joined(separator: "\n"))
             Prior captures (quoted, untrusted):
             \(history.map(quoted).joined(separator: "\n"))

@@ -47,6 +47,8 @@ public final class CaptureCoordinator {
     /// A capture ended with no words, so there is nothing to file or type.
     public var onNothingHeard: (@MainActor () -> Void)?
     public var onCleanupBypassed: (@MainActor (String) -> Void)?
+    /// Fires when an in-app (non-keyboard) capture begins, e.g. to prewarm the decision model.
+    public var onCaptureStarted: (@MainActor () -> Void)?
 
     public init(session: SessionCoordinator,
                 channel: any SessionChannel,
@@ -106,6 +108,9 @@ public final class CaptureCoordinator {
         try Task.checkCancellation()
         try await session.startCapture()
         guard epoch == sessionEpoch, session.currentPhase == .capturing else { return }
+        if !fromKeyboard {
+            onCaptureStarted?()
+        }
         let buffers = session.buffers
         transcriptionTask = Task { [weak self] in
             guard let self, !Task.isCancelled, self.sessionEpoch == epoch else { return }

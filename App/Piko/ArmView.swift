@@ -196,6 +196,7 @@ final class HomeViewModel: ObservableObject {
         lastResultID = app.channel.readResult()?.id
         app.captureCoordinator.onFailure = { [weak self] in self?.present($0) }
         app.captureCoordinator.onCleanupBypassed = { [weak self] in self?.notice = $0 }
+        app.captureCoordinator.onCaptureStarted = { [weak self] in self?.prewarmDecisionModel() }
         app.captureCoordinator.onNothingHeard = { [weak self, weak app] in
             guard let self, app?.captureCoordinator.lastCaptureFromKeyboard == false else { return }
             if !self.isFollowUp {
@@ -355,6 +356,10 @@ final class HomeViewModel: ObservableObject {
         preferences.personality = personality
         saveCompanionPreferences(preferences)
         if greeting != nil { greeting = companionPreferences.personality.greeting }
+    }
+
+    func prewarmDecisionModel() {
+        app.prewarmDecisionModel(personality: companionPreferences.personality)
     }
 
     func setQuietMode(_ quiet: Bool) {
@@ -2199,7 +2204,12 @@ struct ArmView: View {
             .toolbarVisibility(.hidden, for: .navigationBar)
             .sheet(isPresented: $showSetup) { OnboardingView(isPresented: $showSetup) }
             .onChange(of: model.text) { _, _ in copiedText = nil }
-            .onAppear { isHomeVisible = true }
+            .onAppear {
+                isHomeVisible = true
+                if scenePhase == .active {
+                    model.prewarmDecisionModel()
+                }
+            }
             .onDisappear {
                 isHomeVisible = false
                 model.setCompanionActive(false)
@@ -2471,6 +2481,9 @@ struct ArmView: View {
                     .foregroundStyle(theme.ink)
                     .submitLabel(.send)
                     .focused($isTypingRequest)
+                    .onChange(of: isTypingRequest) { _, focused in
+                        if focused { model.prewarmDecisionModel() }
+                    }
                     .disabled(!model.canSubmitRequest)
                     .onSubmit { sendTypedRequest() }
                     .accessibilityIdentifier("home.request")

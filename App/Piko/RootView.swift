@@ -55,6 +55,7 @@ private struct PikoRootContent: View {
         .task(id: scenePhase) {
             model.setCompanionActive(scenePhase == .active && selection == .home)
             guard scenePhase == .active else { return }
+            model.prewarmDecisionModel()
             await model.observe()
         }
         .onChange(of: selection) { _, screen in

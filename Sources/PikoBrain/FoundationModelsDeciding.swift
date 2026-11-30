@@ -39,8 +39,9 @@ enum FoundationModelsDeciding {
             @unknown default: throw PikoError.brainUnavailable("unavailable")
             }
         }
-        // A fresh session for each bounded request: no retained, unbounded model transcript.
-        let session = LanguageModelSession(instructions: instructions)
+        // Reuse a matching prewarmed session once (dropped before respond), or create a fresh
+        // session so no model transcript is ever retained across requests.
+        let session = await DecisionModelWarmer.shared.takeOrCreateSession(instructions: instructions)
         let response = try await session.respond(to: prompt, generating: GeneratedDecision.self,
                                                  options: GenerationOptions(samplingMode: .greedy))
         let steps = response.content.steps.map {
