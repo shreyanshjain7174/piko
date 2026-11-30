@@ -186,6 +186,13 @@ final class HomeViewModel: ObservableObject {
             print("Piko companion preferences: load failed: \(error)")
         }
         speaker.onSpeakingChange = { [weak self] speaking in self?.isSpeaking = speaking }
+        #if DEBUG
+        // Device screenshot checks of the "You said" card, with no typing needed.
+        if ProcessInfo.processInfo.arguments.contains("-PikoUITestStub"),
+           let seeded = UserDefaults.standard.string(forKey: "PikoUITestHomeText") {
+            text = seeded
+        }
+        #endif
         lastResultID = app.channel.readResult()?.id
         app.captureCoordinator.onFailure = { [weak self] in self?.present($0) }
         app.captureCoordinator.onCleanupBypassed = { [weak self] in self?.notice = $0 }
@@ -2276,14 +2283,12 @@ struct ArmView: View {
                     } label: {
                         Label(copiedText == model.text ? "Copied" : "Copy",
                               systemImage: copiedText == model.text ? "checkmark" : "doc.on.doc")
-                            .lineLimit(1)
-                            .fixedSize()
+                            .labelStyle(.iconOnly)
                     }
                     .buttonStyle(.pikoQuiet)
                     ShareLink(item: model.text) {
                         Label("Share", systemImage: "square.and.arrow.up")
-                            .lineLimit(1)
-                            .fixedSize()
+                            .labelStyle(.iconOnly)
                     }
                     .buttonStyle(.pikoQuiet)
                     Spacer(minLength: 0)
