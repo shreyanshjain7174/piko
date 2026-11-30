@@ -10,8 +10,12 @@ SCROLL="$CACHE_DIR/piko-mirror-scroll"
 ELEMENTS="$CACHE_DIR/piko-mirror-elements"
 
 ensure_bin() {
-  local out="$1" src="$2" err tmp
-  if [ -x "$out" ] && [ "$out" -nt "$src" ]; then
+  # $1 names a variable that receives the built binary's path.
+  # The binary is keyed by source hash so worktrees sharing the cache never run each other's build.
+  local var="$1" src="$2" err tmp out
+  out="$CACHE_DIR/piko-$(basename "$src" .swift)-$(shasum "$src" | cut -c1-12)"
+  printf -v "$var" '%s' "$out"
+  if [ -x "$out" ]; then
     return 0
   fi
   mkdir -p "$CACHE_DIR"
@@ -25,7 +29,7 @@ ensure_bin() {
 }
 
 focus() { osascript -e 'tell application "iPhone Mirroring" to activate' >/dev/null; sleep 0.3; }
-window() { ensure_bin "$BIN" "$HERE/mirror-window.swift"; read -r WID WX WY WW WH < <("$BIN"); }
+window() { ensure_bin BIN "$HERE/mirror-window.swift"; read -r WID WX WY WW WH < <("$BIN"); }
 check_nonneg() { # fail fast before touching Mirroring if a point is non-numeric or negative
   python3 -c '
 import math, sys
@@ -95,7 +99,7 @@ case "$cmd" in
           p=$(to_screen "$sx_in" "$sy_in")
           focus; window
           p=$(to_screen "$sx_in" "$sy_in")
-          ensure_bin "$SCROLL" "$HERE/mirror-scroll.swift"
+          ensure_bin SCROLL "$HERE/mirror-scroll.swift"
           sx="${p%,*}"; sy="${p#*,}"
           "$SCROLL" "${sx#=}" "${sy#=}" "$1" ;;
   type)   if [ "${1:-}" = "--" ]; then shift; fi
@@ -110,7 +114,7 @@ case "$cmd" in
   launch) # open an app by name through Spotlight; Return does not open the top hit, so tap it
           "$0" key spotlight; sleep 0.8; "$0" type -- "$*"; sleep 1.2; "$0" tap 62 177 ;;
   elements)
-          ensure_bin "$ELEMENTS" "$HERE/mirror-elements.swift"
+          ensure_bin ELEMENTS "$HERE/mirror-elements.swift"
           has_image=0
           for arg in "$@"; do
             [ "$arg" = "--image" ] && has_image=1
@@ -164,11 +168,11 @@ case "$cmd" in
             esac
             shift
           done
-          [ -n "$query" ] || { echo "usage: iphone tap-text [--nth N] [--] TEXT" >&2; exit 2; }
+          [[ "$query" =~ [^[:space:]] ]] || { echo "usage: iphone tap-text [--nth N] [--] TEXT" >&2; exit 2; }
           if [ -n "$nth" ] && ! [[ "$nth" =~ ^[1-9][0-9]*$ ]]; then
             echo "--nth must be a positive integer (1-based), got: $nth" >&2; exit 2
           fi
-          ensure_bin "$ELEMENTS" "$HERE/mirror-elements.swift"
+          ensure_bin ELEMENTS "$HERE/mirror-elements.swift"
           if [ -n "$debug_image" ]; then
             el_args=(--image "$debug_image" --json)
             [ -n "$debug_w" ] && el_args+=(--width "$debug_w")
