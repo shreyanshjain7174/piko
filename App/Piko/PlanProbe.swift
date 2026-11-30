@@ -386,6 +386,12 @@ enum PlanProbe {
             return
         }
         emit("PIKO_ISLAND_READY active_count=\(activeAfterStart) wait_seconds=8 hint=background_the_app_now")
+        if ProcessInfo.processInfo.arguments.contains("-PikoIslandPrewarm") {
+            // A/B for the decision-model prewarm: warm the exact session the first request will take.
+            let outcome = await DecisionModelWarmer.shared.prewarmWithOutcome(
+                personality: DecisionContext().personality, tools: app.harness.actionDescriptors)
+            emit("PIKO_ISLAND_PREWARM outcome=\(outcome)")
+        }
         try? await Task.sleep(for: .seconds(8))
 
         let decider = ModelDecider()
