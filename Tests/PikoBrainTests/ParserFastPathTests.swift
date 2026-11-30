@@ -41,9 +41,9 @@ struct ParserFastPathTests {
     @Test func clearPhoneCommandsActWithoutCallingModel() async throws {
         let cases: [(String, String, String)] = [
             ("Set a 10 minute timer for pasta", ToolName.timer, "10 minute timer for pasta"),
-            ("Play Deep Focus", ToolName.music, "Deep Focus"),
             ("Directions to Bengaluru Airport", ToolName.maps, "directions to Bengaluru Airport"),
             ("Text Riya: running late", ToolName.message, "Riya: running late"),
+            ("Text Riya: I'll be late and sorry", ToolName.message, "Riya: I'll be late and sorry"),
             ("Email Alex about Friday lunch: Are we still on?", ToolName.mail,
              "Alex about Friday lunch: Are we still on?"),
             ("Look up Riya in my contacts", ToolName.contact, "Riya"),
@@ -72,12 +72,12 @@ struct ParserFastPathTests {
 
     @Test func fastPathActIsNotAnOverrideSoGrantsApply() async throws {
         let grants = ToolGrants()
-        #expect(grants.allows(ToolName.music) && grants.allows(ToolName.maps))
+        #expect(grants.allows(ToolName.timer) && grants.allows(ToolName.maps))
         let decider = ModelDecider(generate: { _, _, _ in
             Issue.record("Fast path should not have called generate")
             return .init(kind: "unknown", reply: "unexpected", steps: [])
         })
-        for request in ["Play Deep Focus", "Directions to Bengaluru Airport", "Set a 10 minute timer for pasta"] {
+        for request in ["Directions to Bengaluru Airport", "Set a 10 minute timer for pasta"] {
             let result = try await decider.decide(request, context: .init(), tools: tools, now: now)
             guard case .act(let plan) = result.decision else {
                 Issue.record("Expected fast-path act for \(request)")
@@ -95,6 +95,72 @@ struct ParserFastPathTests {
             guard case .run = reply else {
                 Issue.record("Granted fast-path act asked for confirmation: \(reply)")
                 continue
+            }
+        }
+    }
+
+    @Test func multiClauseRequestsSkipFastPathAndCallModel() async throws {
+        let airportAndReminder = "Directions to the airport and remind me to call Riya at 5"
+        let airportCounter = GenerateCounter()
+        let airportResult = try await ModelDecider(generate: { _, prompt, _ in
+            await airportCounter.record(prompt)
+            return .init(kind: "act", reply: "", steps: [
+                .init(tool: ToolName.maps, text: "directions to the airport", when: nil),
+                .init(tool: ToolName.reminder, text: "Call Riya", when: "at 5"),
+            ])
+        }).decide(airportAndReminder, context: .init(), tools: tools, now: now)
+        #expect(await airportCounter.count == 1)
+        #expect(airportResult.source == .model)
+        if case .act(let calls) = airportResult.decision {
+            #expect(calls.map(\.tool) == [ToolName.maps, ToolName.reminder])
+        } else {
+            Issue.record("Expected multi-step act for \(airportAndReminder), got \(airportResult.decision)")
+        }
+
+        let timerAndMusic = "Set a 10 minute timer for pasta and play Deep Focus"
+        let timerCounter = GenerateCounter()
+        let timerResult = try await ModelDecider(generate: { _, prompt, _ in
+            await timerCounter.record(prompt)
+            return .init(kind: "act", reply: "", steps: [
+                .init(tool: ToolName.timer, text: "10 minute timer for pasta", when: nil),
+                .init(tool: ToolName.music, text: "Deep Focus", when: nil),
+            ])
+        }).decide(timerAndMusic, context: .init(), tools: tools, now: now)
+        #expect(await timerCounter.count == 1)
+        #expect(timerResult.source == .model)
+        if case .act(let calls) = timerResult.decision {
+            #expect(calls.map(\.tool) == [ToolName.timer, ToolName.music])
+        } else {
+            Issue.record("Expected multi-step act for \(timerAndMusic), got \(timerResult.decision)")
+        }
+    }
+
+    @Test func musicCommandsAlwaysCallModel() async throws {
+        let focusCounter = GenerateCounter()
+        let focus = try await ModelDecider(generate: { _, prompt, _ in
+            await focusCounter.record(prompt)
+            return .init(kind: "act", reply: "", steps: [
+                .init(tool: ToolName.music, text: "Deep Focus", when: nil),
+            ])
+        }).decide("Play Deep Focus", context: .init(), tools: tools, now: now)
+        #expect(await focusCounter.count == 1)
+        #expect(focus.source == .model)
+        guard case .act(let calls) = focus.decision else {
+            Issue.record("Expected music act from model, got \(focus.decision)")
+            return
+        }
+        #expect(calls.map(\.tool) == [ToolName.music])
+
+        for phrase in ["Play it by ear", "Play catch with Riya", "Play the long game", "Play hooky"] {
+            let counter = GenerateCounter()
+            let result = try await ModelDecider(generate: { _, prompt, _ in
+                await counter.record(prompt)
+                return .init(kind: "answer", reply: "Sounds good.", steps: [])
+            }).decide(phrase, context: .init(), tools: tools, now: now)
+            #expect(await counter.count == 1, "\(phrase) should call model")
+            #expect(result.source != .rules(reason: "Parser fast path"), "\(phrase) must not take fast path")
+            if case .act = result.decision {
+                #expect(result.requiresExplicitConfirmation, "\(phrase) override must require confirmation")
             }
         }
     }
@@ -154,8 +220,8 @@ struct ParserFastPathTests {
         let memoryCounter = GenerateCounter()
         let memoryResult = try await ModelDecider(generate: { _, prompt, _ in
             await memoryCounter.record(prompt)
-            return .init(kind: "answer", reply: "No music tool.", steps: [])
-        }).decide("Play Deep Focus", context: .init(), tools: memoryOnly, now: now)
+            return .init(kind: "answer", reply: "No maps tool.", steps: [])
+        }).decide("Directions to Bengaluru Airport", context: .init(), tools: memoryOnly, now: now)
         #expect(await memoryCounter.count == 1)
         #expect(memoryResult.source == .model)
     }
@@ -187,15 +253,15 @@ struct ParserFastPathTests {
 
         let pendingCounter = GenerateCounter()
         let pendingContext = DecisionContext(pendingClarification: .init(
-            originalRequest: "Play Deep Focus",
-            question: "Which playlist did you mean?"
+            originalRequest: "Directions to Bengaluru Airport",
+            question: "Which terminal did you mean?"
         ))
         let pending = try await ModelDecider(generate: { _, prompt, _ in
             await pendingCounter.record(prompt)
-            return .init(kind: "ask", reply: "Which album?", steps: [])
-        }).decide("Play Deep Focus", context: pendingContext, tools: tools, now: now)
+            return .init(kind: "ask", reply: "Terminal 1 or 2?", steps: [])
+        }).decide("Directions to Bengaluru Airport", context: pendingContext, tools: tools, now: now)
         #expect(await pendingCounter.count == 1)
-        #expect(pending == .init(decision: .ask("Which album?"), source: .model))
+        #expect(pending == .init(decision: .ask("Terminal 1 or 2?"), source: .model))
     }
 
     @Test func pronounGuardStillRunsFirst() async throws {

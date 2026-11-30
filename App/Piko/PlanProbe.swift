@@ -146,7 +146,7 @@ enum PlanProbe {
         }
         emit("PIKO_LIVE_TASK_START availability=\(String(describing: SystemLanguageModel.default.availability)) variant=\(SystemLanguageModel.default.variant.displayName)")
 
-        let decider = ModelDecider()
+        let decider = ModelDecider(fastPath: false)
         let descriptors = app.harness.actionDescriptors
 
         // 1. Real general-knowledge answer
@@ -293,7 +293,7 @@ enum PlanProbe {
         }
         emit("PIKO_LIVE_TASK2_START availability=\(String(describing: SystemLanguageModel.default.availability)) variant=\(SystemLanguageModel.default.variant.displayName)")
 
-        let decider = ModelDecider()
+        let decider = ModelDecider(fastPath: false)
         let descriptors = app.harness.actionDescriptors
 
         for req in [

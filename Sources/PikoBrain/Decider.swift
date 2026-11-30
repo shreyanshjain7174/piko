@@ -58,6 +58,7 @@ public struct ModelDecider: AssistantDeciding {
             if let ask = Self.pronounOnlyAsk(current, offered: input.offered, now: now) { return ask }
             if let parsed = parsedAction(current, input: input, now: now,
                                          allowedTools: Self.fastPathTools,
+                                         singleClauseOnly: true,
                                          reason: "Parser fast path") {
                 return parsed
             }
@@ -366,18 +367,35 @@ public struct ModelDecider: AssistantDeciding {
     // MARK: - Strict phone-command parser fallback
 
     private static let fastPathTools: Set<String> = [
-        ToolName.timer, ToolName.music, ToolName.maps, ToolName.contact,
+        ToolName.timer, ToolName.maps, ToolName.contact,
         ToolName.shortcut, ToolName.message, ToolName.mail,
     ]
+
+    private static let colonBodyTools: Set<String> = [ToolName.message, ToolName.mail]
+
+    /// True when the command head (before any `:` message/email body) is a single clause, so
+    /// multi-intent requests stay on the model instead of being truncated into one tool's text.
+    private static func isSingleClause(_ request: String, tool: String) -> Bool {
+        let stripped = strippedWrappers(request)
+        let head: String
+        if colonBodyTools.contains(tool), let colon = stripped.firstIndex(of: ":") {
+            head = String(stripped[..<colon])
+        } else {
+            head = stripped
+        }
+        return PlanRepair.clauses(head.lowercased()).count == 1
+    }
 
     /// A strict parser match, run through the same offered-tool, memory and grounding checks as a
     /// model step. Labelled `.rules` so a benchmark never counts it as a model success.
     private func parsedAction(_ current: String, input: DecisionPrompt.Input, now: Date,
                               detail: String? = nil,
                               allowedTools: Set<String>? = nil,
+                              singleClauseOnly: Bool = false,
                               reason overrideReason: String? = nil) -> DecisionResult? {
         guard let step = Self.explicitPhoneStep(current),
               allowedTools.map({ $0.contains(step.tool) }) ?? true,
+              !singleClauseOnly || Self.isSingleClause(current, tool: step.tool),
               let call = Self.validated(step, current: current, clauses: [current], evidence: current,
                                         offered: input.offered, now: now) else { return nil }
         let reason = overrideReason ?? {
