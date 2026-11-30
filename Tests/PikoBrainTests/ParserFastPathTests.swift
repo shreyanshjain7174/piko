@@ -135,6 +135,30 @@ struct ParserFastPathTests {
         }
     }
 
+    @Test func selfCorrectedRequestsSkipFastPathAndCallModel() async throws {
+        let timerFix = "Set a 10 minute timer for pasta, no actually 15"
+        let timerCounter = GenerateCounter()
+        let timerResult = try await ModelDecider(generate: { _, prompt, _ in
+            await timerCounter.record(prompt)
+            return .init(kind: "act", reply: "", steps: [
+                .init(tool: ToolName.timer, text: "15 minute timer for pasta", when: nil),
+            ])
+        }).decide(timerFix, context: .init(), tools: tools, now: now)
+        #expect(await timerCounter.count == 1)
+        #expect(timerResult.source == .model)
+
+        let mapsFix = "Directions to the airport, I mean the station"
+        let mapsCounter = GenerateCounter()
+        let mapsResult = try await ModelDecider(generate: { _, prompt, _ in
+            await mapsCounter.record(prompt)
+            return .init(kind: "act", reply: "", steps: [
+                .init(tool: ToolName.maps, text: "directions to the station", when: nil),
+            ])
+        }).decide(mapsFix, context: .init(), tools: tools, now: now)
+        #expect(await mapsCounter.count == 1)
+        #expect(mapsResult.source == .model)
+    }
+
     @Test func musicCommandsAlwaysCallModel() async throws {
         let focusCounter = GenerateCounter()
         let focus = try await ModelDecider(generate: { _, prompt, _ in

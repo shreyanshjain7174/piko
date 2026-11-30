@@ -383,8 +383,20 @@ public struct ModelDecider: AssistantDeciding {
         } else {
             head = stripped
         }
+        let trimmed = head.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.contains(",") || trimmed.contains(";") || trimmed.dropLast().contains(".") {
+            return false
+        }
+        let words = trimmed.lowercased().split(whereSeparator: { !$0.isLetter }).joined(separator: " ")
+        if selfCorrections.contains(where: { " \(words) ".contains(" \($0) ") }) {
+            return false
+        }
         return PlanRepair.clauses(head.lowercased()).count == 1
     }
+
+    private static let selfCorrections = [
+        "no actually", "actually", "sorry", "i mean", "wait", "scratch that", "make that",
+    ]
 
     /// A strict parser match, run through the same offered-tool, memory and grounding checks as a
     /// model step. Labelled `.rules` so a benchmark never counts it as a model success.
