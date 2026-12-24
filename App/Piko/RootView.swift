@@ -32,7 +32,7 @@ private struct PikoRootContent: View {
     }
 
     enum Screen: Hashable {
-        case home, filed, history, settings
+        case home, filed, settings
     }
 
     var body: some View {
@@ -42,9 +42,6 @@ private struct PikoRootContent: View {
             }
             Tab("Filed", systemImage: "tray.full", value: .filed) {
                 NavigationStack { FiledView(app: app) }
-            }
-            Tab("History", systemImage: "clock", value: .history) {
-                NavigationStack { HistoryView(app: app) }
             }
             Tab("Settings", systemImage: "slider.horizontal.3", value: .settings) {
                 SettingsView(model: model, memory: app.memory, photos: app.photos)

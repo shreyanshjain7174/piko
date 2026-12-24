@@ -3,6 +3,7 @@ import Foundation
 import ImageIO
 import MediaIntelligence
 import UniformTypeIdentifiers
+import Vision
 
 /// Apple's on-device face grouping. It reads files only, so each picture is written to a
 /// temporary file and deleted as soon as its faces are stored.
@@ -20,6 +21,13 @@ public actor AppleFaceGrouper: FaceGrouper {
     }
 
     public func add(_ image: CGImage, photo: String, second: Double) async throws {
+        #if targetEnvironment(simulator)
+        // The analyzer crashes the whole app when it cannot start its model, as in the simulator
+        // (iOS 27.0: "detectFaces(with:) tried to resume its continuation more than once").
+        throw PictureEncoderError.modelMissing
+        #else
+        // Looking first keeps most pictures away from it, and fails safely if Vision is unavailable.
+        guard try await !DetectFaceRectanglesRequest().perform(on: image).isEmpty else { return }
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("face-\(UUID().uuidString).jpg")
         defer { try? FileManager.default.removeItem(at: file) }
         guard let target = CGImageDestinationCreateWithURL(file as CFURL, UTType.jpeg.identifier as CFString, 1, nil) else {
@@ -29,6 +37,7 @@ public actor AppleFaceGrouper: FaceGrouper {
         guard CGImageDestinationFinalize(target) else { throw PictureEncoderError.badImage }
         let asset = MediaIntelligenceImageAsset(id: .init("\(photo)#\(second)"), kind: .url(file))
         for try await _ in try await analyzer.insertOrUpdateAssets([asset]) {}
+        #endif
     }
 
     public func remove(_ photos: Set<String>) async throws {

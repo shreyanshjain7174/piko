@@ -4,8 +4,8 @@ import PikoPhotos
 import PikoUI
 import SwiftUI
 
-/// One big photo, the runners-up in a strip, and a way to say more.
-struct MomentCard: View {
+/// One big photo filling the screen, the runners-up in a strip, and a way to say more.
+struct MomentStage: View {
     let answer: MomentAnswer
     let onFace: (SeenFace) -> Void
     let onTellMore: () -> Void
@@ -18,57 +18,86 @@ struct MomentCard: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text(answer.line)
-                .font(.headline)
-                .foregroundStyle(theme.ink)
-                .fixedSize(horizontal: false, vertical: true)
-                .accessibilityIdentifier("moment.line")
-            if let current {
-                Button { isOpen = true } label: {
-                    MomentPicture(id: current.record.id, side: 1200)
-                        .aspectRatio(4 / 5, contentMode: .fit)
-                        .frame(maxWidth: .infinity)
-                        .clipShape(RoundedRectangle(cornerRadius: 18))
-                        .overlay {
-                            if current.record.isVideo {
-                                Image(systemName: "play.circle.fill")
-                                    .font(.system(size: 54))
-                                    .foregroundStyle(.white, .black.opacity(0.45))
-                            }
-                        }
+        if let current {
+            // At the largest text sizes the words no longer fit under a photo, so everything scrolls.
+            ViewThatFits(in: .vertical) {
+                VStack(spacing: 16) { photo(current); details(current) }
+                ScrollView { VStack(spacing: 16) { photo(current).frame(height: 360); details(current) } }
+            }
+            .ignoresSafeArea(edges: .top)
+        } else {
+            line.multilineTextAlignment(.center).padding(24)
+        }
+    }
+
+    private var line: some View {
+        Text(answer.line)
+            .font(.title3.weight(.semibold))
+            .foregroundStyle(theme.ink)
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityIdentifier("moment.line")
+    }
+
+    private func photo(_ match: PhotoIndexStore.Match) -> some View {
+        Button { isOpen = true } label: {
+            MomentPicture(id: match.record.id, side: 1600)
+                .overlay {
+                    if match.record.isVideo {
+                        Image(systemName: "play.circle.fill")
+                            .font(.system(size: 60))
+                            .foregroundStyle(.white, .black.opacity(0.45))
+                    }
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel(Self.label(current.record))
-                .accessibilityHint(current.record.isVideo ? "Plays the video" : "Opens the photo")
-                .accessibilityIdentifier("moment.main")
-                .fullScreenCover(isPresented: $isOpen) { MomentViewer(match: current) }
-                if answer.matches.count > 1 {
-                    ScrollView(.horizontal) {
-                        HStack(spacing: 8) {
-                            ForEach(answer.matches, id: \.record.id) { match in
-                                Button { chosen = match.record.id } label: {
-                                    MomentPicture(id: match.record.id, side: 240)
-                                        .frame(width: 64, height: 64)
-                                        .clipShape(RoundedRectangle(cornerRadius: 12))
-                                        .opacity(match.record.id == current.record.id ? 1 : 0.6)
-                                }
-                                .buttonStyle(.plain)
-                                .accessibilityLabel(Self.label(match.record))
-                                .accessibilityAddTraits(match.record.id == current.record.id ? .isSelected : [])
+                .overlay(alignment: .top) {
+                    // Keeps the clock and battery readable over a bright sky.
+                    LinearGradient(colors: [.black.opacity(0.4), .clear], startPoint: .top, endPoint: .bottom)
+                        .frame(height: 110)
+                }
+                .clipShape(UnevenRoundedRectangle(bottomLeadingRadius: 32, bottomTrailingRadius: 32, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .frame(maxWidth: .infinity, minHeight: 260, idealHeight: 260, maxHeight: .infinity)
+        .accessibilityLabel(Self.label(match.record))
+        .accessibilityHint(match.record.isVideo ? "Plays the video" : "Opens the photo")
+        .accessibilityIdentifier("moment.main")
+        .fullScreenCover(isPresented: $isOpen) { MomentViewer(match: match) }
+    }
+
+    private func details(_ current: PhotoIndexStore.Match) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            line
+            if answer.matches.count > 1 {
+                ScrollView(.horizontal) {
+                    HStack(spacing: 8) {
+                        ForEach(answer.matches, id: \.record.id) { match in
+                            let isCurrent = match.record.id == current.record.id
+                            Button { chosen = match.record.id } label: {
+                                MomentPicture(id: match.record.id, side: 240)
+                                    .frame(width: 60, height: 60)
+                                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                                    .overlay {
+                                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                            .strokeBorder(isCurrent ? theme.accent : .clear, lineWidth: 3)
+                                    }
                             }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(Self.label(match.record))
+                            .accessibilityAddTraits(isCurrent ? .isSelected : [])
                         }
                     }
-                    .scrollIndicators(.hidden)
+                    .padding(.horizontal, 20)
                 }
-                if let stranger = answer.stranger {
-                    FacePicker(stranger: stranger, onFace: onFace)
-                }
-                Button("Not it? Tell me more", action: onTellMore)
-                    .buttonStyle(.pikoQuiet)
-                    .accessibilityIdentifier("moment.more")
+                .scrollIndicators(.hidden)
+                .padding(.horizontal, -20)
             }
+            if let stranger = answer.stranger { FacePicker(stranger: stranger, onFace: onFace) }
+            Button("Not it? Tell me more", action: onTellMore)
+                .buttonStyle(.pikoQuiet)
+                .frame(maxWidth: .infinity)
+                .accessibilityIdentifier("moment.more")
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 20)
     }
 
     private static func label(_ record: PhotoRecord) -> String {

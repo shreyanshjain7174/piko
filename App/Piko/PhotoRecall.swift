@@ -17,6 +17,8 @@ struct MomentAnswer: Equatable {
     var line: String
     /// Someone they named whom Piko cannot recognise yet, and the faces it could be.
     var stranger: Stranger?
+    /// A weak match found before every photo was looked through. Worth another look afterwards.
+    var isEarlyGuess = false
 }
 
 /// Finds photos and videos on this iPhone. Reads the library, never changes it, never uses the network.
@@ -86,6 +88,11 @@ final class PhotoRecall: ObservableObject {
         indexing?.cancel()
     }
 
+    /// Returns once nothing is left to look through.
+    func finishLooking() async {
+        for await value in $progress.values where value == nil { return }
+    }
+
     func names() async -> [String] {
         await (try? load())?.people.names ?? []
     }
@@ -143,6 +150,7 @@ final class PhotoRecall: ObservableObject {
             var shown = answer((found.isConfident ? "Is it this \(what)\(when)?"
                                 : "I'm not sure, but this \(what)\(when) is the closest.") + rest, found.matches)
             shown.stranger = stranger
+            shown.isEarlyGuess = !found.isConfident && stillLooking > 0
             return shown
         } catch {
             return answer("I couldn't look through your photos just now.")
