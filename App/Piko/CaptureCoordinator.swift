@@ -26,6 +26,7 @@ public final class CaptureCoordinator {
     private var sessionEpoch = 0
     private var isEndingSession = false
     private var isStartingCapture = false
+    private var leavesOutCall = false
     #if DEBUG
     private var benchmarkFixture: URL?
     private var fixtureFeedTask: Task<Void, any Error>?
@@ -89,11 +90,15 @@ public final class CaptureCoordinator {
     /// Keyboard captures type into another app's field; only in-app and shortcut captures are
     /// filed by the assistant.
     public private(set) var lastCaptureFromKeyboard = false
+    /// The next capture answers "Hey Piko": it starts a few seconds back and leaves the call itself out.
+    public var isCalledByName = false
 
     public func startCapture(fromKeyboard: Bool = false) async throws {
         try Task.checkCancellation()
         guard !isTidying, !isStartingCapture else { return }
         lastCaptureFromKeyboard = fromKeyboard
+        let wasCalled = isCalledByName && !fromKeyboard
+        isCalledByName = false
         isStartingCapture = true
         defer { isStartingCapture = false }
         if transcriptionTask != nil {
@@ -106,7 +111,8 @@ public final class CaptureCoordinator {
         sessionEpoch = max(sessionEpoch, channel.readDraft()?.sessionEpoch ?? 0) + 1
         let epoch = sessionEpoch
         try Task.checkCancellation()
-        try await session.startCapture()
+        try await session.startCapture(includingRecent: wasCalled)
+        leavesOutCall = wasCalled
         guard epoch == sessionEpoch, session.currentPhase == .capturing else { return }
         if !fromKeyboard {
             onCaptureStarted?()
@@ -160,7 +166,7 @@ public final class CaptureCoordinator {
             guard !Task.isCancelled, self.sessionEpoch == epoch else { return }
             for await draft in self.transcriber.hypotheses() {
                 guard !Task.isCancelled, self.sessionEpoch == epoch else { return }
-                self.channel.writeDraft(draft)
+                self.channel.writeDraft(self.withoutCall(draft))
             }
             #if DEBUG
             if let replayTask {
@@ -219,7 +225,7 @@ public final class CaptureCoordinator {
             return
         }
 
-        let finalText = await transcriber.finish()
+        let finalText = withoutCall(await transcriber.finish())
         guard epoch == sessionEpoch else { return }
         guard !finalText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             await session.finishTidying()
@@ -259,6 +265,17 @@ public final class CaptureCoordinator {
         guard epoch == sessionEpoch else { return }
         channel.writeResult(result)
         await session.finishTidying()
+    }
+
+    private func withoutCall(_ text: String) -> String {
+        leavesOutCall ? WakePhrase.request(in: text) ?? text : text
+    }
+
+    private func withoutCall(_ draft: CaptureDraft) -> CaptureDraft {
+        var kept = draft
+        kept.text = withoutCall(draft.text)
+        kept.stablePrefix = max(0, draft.stablePrefix - (draft.text.count - kept.text.count))
+        return kept
     }
 
     public func cancelCapture() async {

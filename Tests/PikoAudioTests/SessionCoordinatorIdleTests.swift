@@ -27,6 +27,20 @@ struct SessionCoordinatorIdleTests {
     }
 
     @Test @MainActor
+    func alwaysListeningKeepsTheMicrophoneUntilSwitchedOff() async throws {
+        try await AudioSessionTestGate.shared.run { @MainActor in
+            let coordinator = makeCoordinator(idle: .milliseconds(150))
+            coordinator.staysArmed = true
+            try await coordinator.arm()
+            try await Task.sleep(for: .milliseconds(600))
+            #expect(coordinator.currentPhase == .armed)
+            coordinator.staysArmed = false
+            try await Task.sleep(for: .milliseconds(600))
+            #expect(coordinator.currentPhase == .idle)
+        }
+    }
+
+    @Test @MainActor
     func captureKeepsSessionAndTidyingRestartsIdleClock() async throws {
         try await AudioSessionTestGate.shared.run { @MainActor in
             let coordinator = makeCoordinator(idle: .milliseconds(150))

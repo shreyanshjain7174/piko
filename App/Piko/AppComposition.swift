@@ -47,6 +47,7 @@ final class AppComposition {
     let reminders = ReminderWriter()
     let dumpLog = DumpLog()
     let photos = PhotoRecall()
+    let alwaysListening: AlwaysListening
     let planner: any Planner = ModelPlanner()
     let decider: any AssistantDeciding
     private let testHarness: ToolHarness?
@@ -165,6 +166,9 @@ final class AppComposition {
             memory: memory
         )
         self.liveActivityController = LiveActivityController()
+        self.alwaysListening = AlwaysListening(
+            session: session, listener: SpeechWakeListener(locale: Locale(identifier: "en-IN")))
+        alwaysListening.onCall = { [weak self] in await self?.answerCall() }
         #if DEBUG
         if let fixture = UserDefaults.standard.string(forKey: "PikoBenchmarkCaptureFixture") {
             guard fixture == URL(fileURLWithPath: fixture).lastPathComponent,
@@ -199,6 +203,13 @@ final class AppComposition {
             for await phase in session.phase {
                 guard let self else { return }
                 await self.liveActivityController.update(phase: phase)
+                // A cancelled turn lets go of the microphone. Piko goes back to waiting for its name.
+                if phase == .idle, AlwaysListening.isOn {
+                    Task {
+                        try? await Task.sleep(for: .seconds(1))
+                        try? await self.resumeAlwaysListening()
+                    }
+                }
             }
         }
 
@@ -305,6 +316,53 @@ final class AppComposition {
         guard armRequestID == requestID else { throw CancellationError() }
         guard UIApplication.shared.applicationState == .active else { throw PikoError.notForeground }
         try await session.arm()
+    }
+
+    /// "Hey Piko" was heard: the same turn as tapping Talk, with the words that followed the name.
+    private func answerCall() async {
+        captureCoordinator.isCalledByName = true
+        if isOnScreen {
+            do { try await talkOnScreen() } catch {
+                print("AppComposition: could not answer Hey Piko (\(type(of: error)))")
+            }
+        } else {
+            _ = await talkInBackground()
+        }
+        captureCoordinator.isCalledByName = false
+    }
+
+    /// Switches "always listen" on or off. On needs the microphone, so it can throw.
+    func setAlwaysListening(_ on: Bool) async throws {
+        alwaysListening.set(on)
+        if on {
+            do { try await resumeAlwaysListening() } catch PikoError.notForeground {
+                return   // Piko left the screen first. It starts when Piko opens again.
+            } catch is CancellationError {
+                return   // A newer start took over.
+            } catch {
+                alwaysListening.set(false)
+                throw error
+            }
+        } else if session.currentPhase == .armed {
+            await session.disarm()
+        }
+    }
+
+    /// iOS only lets the microphone start while Piko is on screen, so this runs each time it opens.
+    func resumeAlwaysListening() async throws {
+        guard AlwaysListening.isOn, isOnScreen, !ProcessInfo.processInfo.isLowPowerModeEnabled else { return }
+        if session.currentPhase == .idle { try await armSession() }
+        guard AlwaysListening.isOn else {   // Switched off again while the microphone was starting.
+            if session.currentPhase == .armed { await session.disarm() }
+            return
+        }
+        await showLiveActivity()
+    }
+
+    /// Ends the Island when a turn is over, unless Piko stays there waiting for "Hey Piko".
+    func endTurnActivity() async {
+        guard !AlwaysListening.isOn || session.currentPhase != .armed else { return }
+        await liveActivityController.end()
     }
 
     /// The Live Activity is only shown while Piko is actively listening or working on a request,
@@ -502,6 +560,7 @@ final class AppComposition {
     /// Stop from the Live Activity: end any capture, release the microphone and remove the
     /// activity immediately. Called directly by `StopSessionIntent` in the app process.
     func stopFromLiveActivity() async {
+        alwaysListening.set(false)   // Stop means stop: the microphone does not come back by itself.
         armRequestID = UUID()
         backgroundTurnTask?.cancel()
         backgroundTurnTask = nil

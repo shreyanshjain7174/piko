@@ -164,7 +164,7 @@ public actor SpeechTranscriberEngine: AudioTranscriber {
         await active?.cancelAndFinishNow()
     }
 
-    private static func analyzerInput(
+    static func analyzerInput(
         _ buffers: AsyncStream<AVAudioPCMBuffer>, format: AVAudioFormat?
     ) -> AsyncThrowingStream<AnalyzerInput, any Error> {
         AsyncThrowingStream { continuation in

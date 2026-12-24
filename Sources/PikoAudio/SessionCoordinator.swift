@@ -18,6 +18,13 @@ public final class SessionCoordinator: ArmedSession {
     /// live (mic indicator, Dynamic Island) around actual dictation.
     private let idleTimeout: Duration
     private var idleTask: Task<Void, Never>?
+    /// The user asked Piko to always listen for "Hey Piko": no idle release.
+    public var staysArmed = false {
+        didSet {
+            guard staysArmed != oldValue, currentPhase == .armed else { return }
+            scheduleIdleRelease()
+        }
+    }
 
     private var sessionEpoch = 0
     public private(set) var currentPhase: SessionPhase = .idle
@@ -160,6 +167,7 @@ public final class SessionCoordinator: ArmedSession {
 
     private func scheduleIdleRelease() {
         idleTask?.cancel()
+        guard !staysArmed else { return }
         let timeout = idleTimeout
         idleTask = Task { [weak self] in
             try? await Task.sleep(for: timeout)
@@ -187,7 +195,17 @@ public final class SessionCoordinator: ArmedSession {
         ))
     }
 
-    public func startCapture() async throws {
+    /// Idle audio, for hearing "Hey Piko". Finishes when a capture starts or the session ends.
+    public func waitingBuffers() -> AsyncStream<AVAudioPCMBuffer> {
+        let (stream, continuation) = AsyncStream<AVAudioPCMBuffer>.makeStream(bufferingPolicy: .bufferingNewest(256))
+        if currentPhase == .armed { relay.wait(continuation) } else { continuation.finish() }
+        return stream
+    }
+
+    public func startCapture() async throws { try await startCapture(includingRecent: false) }
+
+    /// `includingRecent` starts the capture a few seconds back, with the words that called Piko.
+    public func startCapture(includingRecent: Bool) async throws {
         try Task.checkCancellation()
         guard currentPhase == .armed else { throw PikoError.notArmed }
         idleTask?.cancel()
@@ -195,7 +213,8 @@ public final class SessionCoordinator: ArmedSession {
 
         buffersContinuation.finish()
         (buffers, buffersContinuation) = AsyncStream.makeStream()
-        relay.begin(buffers: buffersContinuation, levels: audioLevelMonitor.start())
+        relay.begin(buffers: buffersContinuation, levels: audioLevelMonitor.start(),
+                    includingRecent: includingRecent)
 
         currentPhase = .capturing
         broadcastPhase()

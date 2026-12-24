@@ -1,9 +1,12 @@
 #if DEBUG
+import AVFAudio
 import Foundation
 import FoundationModels
 import PikoBrain
 import PikoKit
+import Photos
 import PikoPhotos
+import PikoTranscribe
 import UIKit
 
 /// Developer-only: runs the planner on this device over `|`-separated requests and prints
@@ -13,6 +16,10 @@ enum PlanProbe {
     static func run(_ requests: String, app: AppComposition) async {
         if requests == "__piko_companion_device_check__" {
             await checkCompanion(app: app)
+            return
+        }
+        if requests == "wake" {
+            await checkWake()
             return
         }
         if requests.hasPrefix("photos:") {
@@ -37,6 +44,36 @@ enum PlanProbe {
             for step in steps { print("PIKO_PLAN_STEP \(step)") }
         }
         print("PIKO_PLAN_DONE")
+    }
+
+    /// Plays the clips in Documents/wake to the "Hey Piko" listener at normal speed. No microphone.
+    private static func checkWake() async {
+        func report(_ message: String) {
+            FileHandle.standardOutput.write(Data((message + "\n").utf8))
+        }
+        let folder = URL.documentsDirectory.appendingPathComponent("wake")
+        let clips = ((try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? [])
+            .sorted { $0.lastPathComponent < $1.lastPathComponent }
+        let listener = SpeechWakeListener(locale: Locale(identifier: "en-IN"))
+        for clip in clips {
+            let clock = ContinuousClock(), start = clock.now
+            let (stream, output) = AsyncStream<AVAudioPCMBuffer>.makeStream()
+            let feed = SpeechFixtureBenchmark.feed(fixture: clip, to: output, started: start)
+            let called = await listener.waitForCall(in: stream)
+            report("PIKO_WAKE clip=\(clip.lastPathComponent) called=\(called) ms=\(Int((clock.now - start) / .milliseconds(1)))")
+            feed.cancel()
+            // What the recogniser writes for these generated clips, to learn how it spells the name.
+            let engine = SpeechTranscriberEngine()
+            try? await engine.prepare(locale: Locale(identifier: "en-IN"), allowDownload: false)
+            let (again, copy) = AsyncStream<AVAudioPCMBuffer>.makeStream()
+            await engine.configure(buffers: again, sessionEpoch: 1)
+            let second = SpeechFixtureBenchmark.feed(fixture: clip, to: copy, started: clock.now)
+            var seen: [String] = []
+            for await draft in engine.hypotheses() where seen.last != draft.text { seen.append(draft.text) }
+            second.cancel()
+            report("PIKO_WAKE_HEARD \(clip.lastPathComponent) \(seen.suffix(4))")
+        }
+        report("PIKO_WAKE_DONE clips=\(clips.count)")
     }
 
     /// Times photo search over the real library. Prints counts, scores and memory, never what a photo shows.
@@ -66,7 +103,7 @@ enum PlanProbe {
             guard round == 1 else { break }
             let start = clock.now
             let first = app.photos.progress
-            report("PIKO_PHOTOS_INDEX access=\(PhotoRecall.hasAccess) done=\(first?.done ?? 0) total=\(first?.total ?? 0)")
+            report("PIKO_PHOTOS_INDEX access=\(PhotoRecall.hasAccess) status=\(PHPhotoLibrary.authorizationStatus(for: .readWrite).rawValue) done=\(first?.done ?? 0) total=\(first?.total ?? 0)")
             while let progress = app.photos.progress {
                 report("PIKO_PHOTOS_INDEX s=\(Int((clock.now - start) / .seconds(1))) done=\(progress.done) total=\(progress.total) "
                        + "skipped=\(progress.skipped) mb=\(megabytes()) heat=\(ProcessInfo.processInfo.thermalState.rawValue)")

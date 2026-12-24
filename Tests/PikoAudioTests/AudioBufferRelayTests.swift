@@ -39,5 +39,45 @@ import Testing
         relay.receive(buffer)
         #expect(await iterator.next() == nil)
     }
+
+    @Test func aCaptureThatAnswersTheNameStartsWithTheLastFourSeconds() async throws {
+        let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 1_000, channels: 1))
+        func second(_ number: Int) throws -> AVAudioPCMBuffer {
+            let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 1_000))
+            buffer.frameLength = 1_000
+            buffer.floatChannelData?[0].initialize(repeating: Float(number), count: 1_000)
+            return buffer
+        }
+        let relay = AudioBufferRelay()
+        let (waiting, call) = AsyncStream<AVAudioPCMBuffer>.makeStream()
+        relay.wait(call)
+        for number in 1...6 { relay.receive(try second(number)) }
+        let (stream, output) = AsyncStream<AVAudioPCMBuffer>.makeStream()
+        let (_, levels) = AsyncStream<AudioLevelMonitor.Reading>.makeStream()
+        relay.begin(buffers: output, levels: levels, includingRecent: true)
+        relay.receive(try second(7))
+        relay.finish()
+        var heard: [Float] = [], waited = 0
+        for await buffer in stream { heard.append(buffer.floatChannelData?[0][0] ?? 0) }
+        for await _ in waiting { waited += 1 }
+        #expect(heard == [3, 4, 5, 6, 7])
+        #expect(waited == 6)
+    }
+
+    @Test func aTappedCaptureHasNothingFromBeforeTheTap() async throws {
+        let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 1_000, channels: 1))
+        let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 4))
+        buffer.frameLength = 4
+        let relay = AudioBufferRelay()
+        let (_, call) = AsyncStream<AVAudioPCMBuffer>.makeStream()
+        relay.wait(call)
+        relay.receive(buffer)
+        let (stream, output) = AsyncStream<AVAudioPCMBuffer>.makeStream()
+        let (_, levels) = AsyncStream<AudioLevelMonitor.Reading>.makeStream()
+        relay.begin(buffers: output, levels: levels)
+        relay.finish()
+        var iterator = stream.makeAsyncIterator()
+        #expect(await iterator.next() == nil)
+    }
 }
 #endif
