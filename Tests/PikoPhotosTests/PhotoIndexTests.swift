@@ -106,6 +106,28 @@ struct PhotoIndexTests {
         #expect(try await store.indexed()["red-screen"] == nil)
     }
 
+    @Test func aCorrectionOutweighsWhatWasSaidBefore() async throws {
+        let store = try PhotoIndexStore(url: file, encoderName: "colour")
+        try await PhotoIndexer(source: library(), encoder: ColourEncoder(), store: store).run()
+        let query = MomentQuery.refine("find the red photo", with: "no, it was blue")
+        let found = try await PhotoSearch(encoder: ColourEncoder(), store: store).find(query, excluding: ["red"])
+        #expect(found.matches.first?.record.id == "blue-selfie")
+    }
+
+    @Test func unchangedPhotosAreNotReadAgain() async throws {
+        // Fractions of a second that do not survive a change of reference date.
+        let dates = (0..<200).map { Date(timeIntervalSinceReferenceDate: 366_000_000.123456 + Double($0) * 7_919.7654321) }
+        let source = DrawnLibrary(dates.enumerated().map { index, date in
+            .init(record: PhotoRecord(id: "\(index)", created: date, modified: date), colours: [(0, red)])
+        })
+        let store = try PhotoIndexStore(url: file, encoderName: "colour")
+        let indexer = PhotoIndexer(source: source, encoder: ColourEncoder(), store: store)
+        try await indexer.run()
+        source.asked.withLock { $0 = [] }
+        try await indexer.run()
+        #expect(source.asked.withLock { $0 } == [])
+    }
+
     @Test func reopensAndStartsOverForAnotherModel() async throws {
         do {
             let store = try PhotoIndexStore(url: file, encoderName: "colour")

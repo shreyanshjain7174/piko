@@ -6,6 +6,8 @@ public struct MomentQuery: Sendable, Equatable {
 
     /// What the picture would look like, in the words the picture model compares against.
     public var scene: String
+    /// What was said before a correction. Still counts, but less than `scene`.
+    public var earlier: String?
     public var kind: Kind
     public var isSelfie: Bool
     public var wantsScreenshot: Bool
@@ -39,7 +41,17 @@ extension MomentQuery {
                               calendar: Calendar = .current) -> MomentQuery {
         let detail = replacing(#"^(?:no|nope|not (?:it|that|this|those)(?: one)?|it was|it's|it is|actually)\b[\s,.]*"#,
                                in: opened(detail), with: "", repeating: true)
-        return described("\(opened(request)), \(detail)", now: now, calendar: calendar)
+        var query = described(opened(request), now: now, calendar: calendar)
+        let correction = described(detail, now: now, calendar: calendar)
+        if !correction.scene.isEmpty {
+            query.earlier = query.scene
+            query.scene = correction.scene
+        }
+        if correction.kind != .any { query.kind = correction.kind }
+        query.isSelfie = query.isSelfie || correction.isSelfie
+        query.wantsScreenshot = query.wantsScreenshot || correction.wantsScreenshot
+        query.dates = correction.dates ?? query.dates
+        return query
     }
 
     /// "No, she was wearing red": about the photo just shown, not a new request.

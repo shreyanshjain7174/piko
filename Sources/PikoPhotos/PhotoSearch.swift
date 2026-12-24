@@ -14,6 +14,13 @@ public struct PhotoSearch: Sendable {
     /// Shots taken this close together count as one moment.
     static let burst: TimeInterval = 20
 
+    static let earlierWeight: Float = 0.4
+
+    /// The wording SigLIP 2 was trained to score.
+    private static func caption(_ scene: String) -> String {
+        "this is a photo of \(scene.isEmpty ? "something" : scene)"
+    }
+
     private let encoder: any PictureEncoder
     private let store: PhotoIndexStore
 
@@ -23,8 +30,13 @@ public struct PhotoSearch: Sendable {
     }
 
     public func find(_ query: MomentQuery, excluding: Set<String> = [], limit: Int = 12) async throws -> Result {
-        let scene = query.scene.isEmpty ? "a photo" : query.scene
-        let vector = try await encoder.vector(for: "this is a photo of \(scene)")
+        var vector = try await encoder.vector(for: Self.caption(query.scene))
+        if let earlier = query.earlier, !earlier.isEmpty {
+            let before = try await encoder.vector(for: Self.caption(earlier))
+            vector = zip(vector, before).map { $0 + $1 * Self.earlierWeight }
+            let length = vector.reduce(0) { $0 + $1 * $1 }.squareRoot()
+            vector = vector.map { $0 / max(length, .leastNormalMagnitude) }
+        }
         let ranked = try await store.nearest(to: vector, matching: query, excluding: excluding, limit: limit * 5)
         var kept: [PhotoIndexStore.Match] = []
         for match in ranked where kept.count < limit {

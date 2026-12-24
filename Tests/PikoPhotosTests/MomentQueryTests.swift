@@ -73,9 +73,8 @@ struct MomentQueryTests {
     @Test func addsDetailToAnEarlierDescription() {
         let query = MomentQuery.refine("find the beach photo", with: "no, it was at night last year",
                                        now: now, calendar: calendar)
-        #expect(query.scene.contains("beach"))
-        #expect(query.scene.contains("at night"))
-        #expect(!query.scene.contains("no,"))
+        #expect(query.scene == "at night")
+        #expect(query.earlier == "beach")
         #expect(query.kind == .photo)
         #expect(query.dates?.start == day(2025, 1))
     }

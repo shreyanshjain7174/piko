@@ -166,7 +166,8 @@ public actor PhotoIndexStore {
             case .text(let text): sqlite3_bind_text(statement, index, text, -1, transient)
             case .number(let number): sqlite3_bind_double(statement, index, number)
             case .flag(let flag): sqlite3_bind_int(statement, index, flag ? 1 : 0)
-            case .date(let date?): sqlite3_bind_double(statement, index, date.timeIntervalSince1970)
+            // Date's own reference point, so a date reads back exactly and an unedited photo stays unedited.
+            case .date(let date?): sqlite3_bind_double(statement, index, date.timeIntervalSinceReferenceDate)
             case .date(nil): sqlite3_bind_null(statement, index)
             case .blob(let data):
                 _ = data.withUnsafeBytes { sqlite3_bind_blob(statement, index, $0.baseAddress, Int32($0.count), transient) }
@@ -187,7 +188,7 @@ public actor PhotoIndexStore {
 
     private static func date(_ row: OpaquePointer, _ column: Int32) -> Date? {
         sqlite3_column_type(row, column) == SQLITE_NULL ? nil
-            : Date(timeIntervalSince1970: sqlite3_column_double(row, column))
+            : Date(timeIntervalSinceReferenceDate: sqlite3_column_double(row, column))
     }
 
     /// Half precision: half the space, and far finer than the difference between two photos.
