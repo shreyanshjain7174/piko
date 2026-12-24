@@ -2211,8 +2211,11 @@ struct ArmView: View {
                     }
                 }
                 ToolbarItemGroup(placement: .keyboard) {
-                    Spacer()
-                    Button("Done") { isEditing = false; isTypingRequest = false }
+                    // Not while typing a request: it would sit right beside Send.
+                    if isEditing {
+                        Spacer()
+                        Button("Done") { isEditing = false }
+                    }
                 }
             }
             .toolbarBackgroundVisibility(.hidden, for: .navigationBar)
@@ -2579,7 +2582,18 @@ struct ArmView: View {
     }
 
     private var requestField: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 4) {
+            Button {
+                typedRequest = ""
+                isTypingRequest = false
+                isTypingOpen = false
+            } label: {
+                Image(systemName: "mic")
+                    .font(.headline)
+                    .foregroundStyle(theme.ink2)
+                    .frame(width: 44, height: 44)
+            }
+            .accessibilityLabel("Talk instead")
             TextField("Ask Piko...", text: $typedRequest)
                 .font(.body)
                 .foregroundStyle(theme.ink)
@@ -2603,7 +2617,7 @@ struct ArmView: View {
             .accessibilityLabel("Send request to Piko")
             .accessibilityIdentifier("home.send")
         }
-        .padding(.leading, 18)
+        .padding(.leading, 6)
         .padding(.trailing, 6)
         .padding(.vertical, 6)
         .background(theme.card, in: Capsule())

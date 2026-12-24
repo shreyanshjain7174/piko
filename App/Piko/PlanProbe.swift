@@ -3,6 +3,7 @@ import Foundation
 import FoundationModels
 import PikoBrain
 import PikoKit
+import PikoPhotos
 import UIKit
 
 /// Developer-only: runs the planner on this device over `|`-separated requests and prints
@@ -12,6 +13,10 @@ enum PlanProbe {
     static func run(_ requests: String, app: AppComposition) async {
         if requests == "__piko_companion_device_check__" {
             await checkCompanion(app: app)
+            return
+        }
+        if requests.hasPrefix("photos:") {
+            await checkPhotos(requests.dropFirst("photos:".count).split(separator: "|").map(String.init), app: app)
             return
         }
         let availability = String(describing: SystemLanguageModel.default.availability)
@@ -32,6 +37,43 @@ enum PlanProbe {
             for step in steps { print("PIKO_PLAN_STEP \(step)") }
         }
         print("PIKO_PLAN_DONE")
+    }
+
+    /// Times photo search over the real library. Prints counts, scores and memory, never what a photo shows.
+    private static func checkPhotos(_ requests: [String], app: AppComposition) async {
+        func report(_ message: String) {
+            FileHandle.standardOutput.write(Data((message + "\n").utf8))
+        }
+        func megabytes() -> Int {
+            var info = task_vm_info_data_t()
+            var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size)
+            let status = withUnsafeMutablePointer(to: &info) { pointer in
+                pointer.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                    task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
+                }
+            }
+            return status == KERN_SUCCESS ? Int(info.phys_footprint / 1_048_576) : -1
+        }
+        let clock = ContinuousClock()
+        for round in 1...2 {
+            for request in requests {
+                guard let query = MomentQuery.parse(request) else { report("PIKO_PHOTOS_NOT_A_PHOTO_REQUEST"); continue }
+                let start = clock.now
+                let answer = await app.photos.find(query)
+                report("PIKO_PHOTOS_FIND round=\(round) ms=\((clock.now - start) / .milliseconds(1)) matches=\(answer.matches.count) "
+                       + "best=\(answer.matches.first?.closeness ?? 0) asks_who=\(answer.stranger?.faces.count ?? 0) mb=\(megabytes())")
+            }
+            guard round == 1 else { break }
+            let start = clock.now
+            let first = app.photos.progress
+            report("PIKO_PHOTOS_INDEX access=\(PhotoRecall.hasAccess) done=\(first?.done ?? 0) total=\(first?.total ?? 0)")
+            while let progress = app.photos.progress {
+                report("PIKO_PHOTOS_INDEX s=\(Int((clock.now - start) / .seconds(1))) done=\(progress.done) total=\(progress.total) "
+                       + "skipped=\(progress.skipped) mb=\(megabytes()) heat=\(ProcessInfo.processInfo.thermalState.rawValue)")
+                try? await Task.sleep(for: .seconds(5))
+            }
+        }
+        report("PIKO_PHOTOS_DONE")
     }
 
     private static func checkCompanion(app: AppComposition) async {
