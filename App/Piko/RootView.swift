@@ -32,7 +32,7 @@ private struct PikoRootContent: View {
     }
 
     enum Screen: Hashable {
-        case home, filed, history, settings
+        case home, filed, settings
     }
 
     var body: some View {
@@ -43,18 +43,16 @@ private struct PikoRootContent: View {
             Tab("Filed", systemImage: "tray.full", value: .filed) {
                 NavigationStack { FiledView(app: app) }
             }
-            Tab("History", systemImage: "clock", value: .history) {
-                NavigationStack { HistoryView(app: app) }
-            }
             Tab("Settings", systemImage: "slider.horizontal.3", value: .settings) {
-                SettingsView(model: model, memory: app.memory)
+                SettingsView(model: model, memory: app.memory, photos: app.photos)
             }
         }
         .pikoThemed(model.skin)
         .environment(\.pikoTint, model.tint)
         .task(id: scenePhase) {
             model.setCompanionActive(scenePhase == .active && selection == .home)
-            guard scenePhase == .active else { return }
+            guard scenePhase == .active else { app.photos.pause(); return }
+            app.photos.catchUp()
             model.prewarmDecisionModel()
             await model.observe()
         }
@@ -87,6 +85,7 @@ private struct PikoRootContent: View {
 private struct SettingsView: View {
     @ObservedObject var model: HomeViewModel
     let memory: any Memory
+    let photos: PhotoRecall
     @State private var showSetup = false
     @State private var showResetLearning = false
     @Environment(\.pikoTheme) private var theme
@@ -101,6 +100,11 @@ private struct SettingsView: View {
                         PersonalMemoryView(memory: memory)
                     } label: {
                         Label("What Piko knows", systemImage: "brain.head.profile")
+                    }
+                    NavigationLink {
+                        PhotoPeopleView(photos: photos)
+                    } label: {
+                        Label("People in your photos", systemImage: "person.2")
                     }
                 } header: {
                     Text("Personal memory")

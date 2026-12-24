@@ -156,6 +156,26 @@ struct PikoAppIntentsTests {
         #expect(try await store.fact(forKey: "my/sister") == nil)
     }
 
+    @Test("Off screen, a photo request waits for Home and never reaches the model")
+    func askIntentQueuesPhotoRequests() async throws {
+        let path = intentFixturePath()
+        defer { removeIntentFixture(path) }
+        let store = try SQLiteMemory(path: path)
+        var queued: [String] = []
+        var statuses: [AssistantIslandStatus] = []
+        let reply = try await PikoIntentRunner.ask(
+            "find the photo of me under a tree",
+            memory: store,
+            decider: IntentStubDecider(.init(decision: .answer("model was asked"), source: .model)),
+            harness: ToolHarness(tools: []),
+            island: { statuses.append($0) },
+            queueForHome: { queued.append($0) }
+        )
+        #expect(reply == "Open Piko and I'll show you.")
+        #expect(queued == ["find the photo of me under a tree"])
+        #expect(statuses.last == LiveActivityContent.finishStatus)
+    }
+
     @Test("Off screen, a granted timer runs now and a granted message draft waits for Home")
     func askIntentHonoursGrantsAndTheForegroundSplit() async throws {
         let path = intentFixturePath()

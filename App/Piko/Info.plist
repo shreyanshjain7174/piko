@@ -45,6 +45,8 @@
 	<string>Piko looks up the contacts you ask for, to draft a message or email. You can make it ask first in Piko's settings.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Piko turns what you say into text. Audio never leaves this phone.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>Piko finds the photos and videos you describe. It looks at them on this iPhone. They never leave it.</string>
 	<key>NSRemindersFullAccessUsageDescription</key>
 	<string>Piko adds the reminders you ask for. You can make it ask first in Piko's settings.</string>
 	<key>NSSupportsLiveActivities</key>

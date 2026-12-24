@@ -3,6 +3,9 @@ import XCTest
 @MainActor
 final class ContextLoopUITests: XCTestCase {
     private func send(_ text: String, in app: XCUIApplication) {
+        let type = app.buttons["home.type"]
+        XCTAssertTrue(type.waitForExistence(timeout: 30))
+        type.tap()
         let field = app.textFields["home.request"]
         XCTAssertTrue(field.waitForExistence(timeout: 20))
         field.tap()

@@ -3,6 +3,7 @@ import Combine
 import SwiftUI
 import UIKit
 import PikoKit
+import PikoPhotos
 import PikoBrain
 import PikoUI
 
@@ -123,6 +124,10 @@ final class HomeViewModel: ObservableObject {
         }
     }
     private var clarification: Clarification?
+    /// The photo search on screen, which the next words may add to.
+    private var shownMoments: MomentAnswer?
+    /// Set by "Tell me more": the next words are about that photo, whatever they are.
+    private var isRefiningMoments = false
     private var actionRequest: String?
     /// What `holdForHome` queues: the original request of a clarified turn. Set with `actionRequest`.
     private var actionHomeRequest: String?
@@ -140,7 +145,7 @@ final class HomeViewModel: ObservableObject {
     private var discardNextResult = false
     let activity = VoiceActivityModel()
     private var lastResultID: UUID?
-    private let app: AppComposition
+    let app: AppComposition
 
     private func setResponseID(_ id: UUID) {
         responseTransition.rotate()
@@ -157,7 +162,7 @@ final class HomeViewModel: ObservableObject {
         switch state {
         case nil: nil
         case .thinking: LiveActivityContent.thinkingStatus
-        case .answer, .personalAnswer: LiveActivityContent.answerStatus
+        case .answer, .personalAnswer, .moments: LiveActivityContent.answerStatus
         case .clarifying, .contextProposals: LiveActivityContent.confirmStatus
         case .proposed(let plan, _, let canConfirm):
             canConfirm ? LiveActivityContent.confirmStatus(for: plan) : LiveActivityContent.confirmStatus
@@ -1125,6 +1130,20 @@ final class HomeViewModel: ObservableObject {
             return
         }
         assistant = .thinking
+        if let (query, turnedDown) = momentSearch(in: result.shipped) {
+            clarification = nil
+            let answer = await app.photos.find(query, turnedDown: turnedDown)
+            guard isCurrent(requestID, session: session) else { return }
+            shownMoments = answer
+            assistant = .moments(answer)
+            recordExchange(user: result.shipped, reply: answer.line, requestID: requestID, session: session)
+            await recordTurn(.answer(answer.line), captureID: result.id, requestID: requestID, session: session)
+            guard isCurrent(requestID, session: session) else { return }
+            await speak(answer.line)
+            guard isCurrent(requestID, session: session) else { return }
+            await listen(followUp: true, requestID: requestID)
+            return
+        }
         if let intent = PersonalIntent.parse(result.shipped) {
             clarification = nil
             engineCaption = nil
@@ -1326,6 +1345,45 @@ final class HomeViewModel: ObservableObject {
             showIsland(LiveActivityContent.failureStatus)
             await finishTurn(requestID: requestID)
         }
+    }
+
+    /// A new photo request, or more about the one on screen. Nil for everything else.
+    private func momentSearch(in text: String) -> (query: MomentQuery, turnedDown: Set<String>)? {
+        let shown = shownMoments
+        let isRefining = isRefiningMoments
+        shownMoments = nil
+        isRefiningMoments = false
+        if let query = MomentQuery.parse(text) { return (query, []) }
+        guard let shown, isRefining || MomentQuery.isCorrection(text) else { return nil }
+        return (MomentQuery.refine(shown.query, with: text),
+                shown.turnedDown.union(shown.matches.map(\.record.id).prefix(1)))
+    }
+
+    /// The face that goes with the name they said. Remembers it and looks again.
+    func rememberFace(_ face: SeenFace) async {
+        guard let asked = shownMoments, case .moments = assistant else { return }
+        let answer = await app.photos.remember(face, for: asked)
+        // Something else may have been asked meanwhile.
+        guard shownMoments == asked, case .moments = assistant else { return }
+        shownMoments = answer
+        assistant = .moments(answer)
+    }
+
+    /// Replaces an early guess once every photo has been looked through, if it is still on screen.
+    func improveMoment(_ guess: MomentAnswer) async {
+        guard guess.isEarlyGuess else { return }
+        await app.photos.finishLooking()
+        guard !Task.isCancelled else { return }
+        let answer = await app.photos.find(guess.query, turnedDown: guess.turnedDown)
+        guard !Task.isCancelled, shownMoments == guess, case .moments = assistant else { return }
+        shownMoments = answer
+        assistant = .moments(answer)
+    }
+
+    /// "Not it? Tell me more": listens for a detail to add.
+    func tellMoreAboutMoment() async {
+        isRefiningMoments = shownMoments != nil
+        await talk()
     }
 
     private func respondToPersonal(_ intent: PersonalIntent, capture: CaptureResult, requestID: UUID) async {
@@ -1950,6 +2008,8 @@ final class HomeViewModel: ObservableObject {
     }
 
     func dismissAssistant(engaged: Bool = false) {
+        // The photo was the answer. What was asked stays in History, not on Home.
+        if case .moments = assistant { text = "" }
         let wasExecutingTools = isExecutingTools
         let completedActionWasVisible: Bool
         if case .done = assistant {
@@ -1959,7 +2019,7 @@ final class HomeViewModel: ObservableObject {
         }
         if let assistant {
             switch assistant {
-            case .answer, .personalAnswer, .done:
+            case .answer, .personalAnswer, .moments, .done:
                 recordAttention(engaged ? .engaged : .dismissed, for: .completion)
             default: break
             }
@@ -2073,12 +2133,13 @@ enum AssistantState: Equatable {
     case answer(String)
     case clarifying(String)
     case personalAnswer(String, source: String?)
+    case moments(MomentAnswer)
     case done([ToolOutcome])
 
     var showsEngineCaption: Bool {
         switch self {
         case .contextProposals, .proposed, .answer, .clarifying, .personalAnswer, .done: true
-        case .thinking: false
+        case .thinking, .moments: false
         }
     }
 }
@@ -2089,124 +2150,78 @@ struct ArmView: View {
     @State private var showSetup = false
     @State private var copiedText: String?
     @State private var typedRequest = ""
-    @State private var isPetVisible = false
+    @State private var showHistory = false
+    @State private var isTypingOpen = false
     @FocusState private var isEditing: Bool
     @FocusState private var isTypingRequest: Bool
     @Environment(\.pikoTheme) private var theme
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isHomeVisible = false
+
+    /// The photo or video that fills the screen. Listening for more, or a problem, brings Piko back.
+    private var shownMoment: MomentAnswer? {
+        guard !isHearing, model.error == nil, case .moments(let answer) = model.assistant else { return nil }
+        return answer
+    }
+
+    private var isHearing: Bool { model.phase == .capturing || model.phase == .tidying }
+
+    /// Something to read or act on, so Piko steps back to make room.
+    private var hasContent: Bool {
+        isHearing || model.hasText || model.error != nil || (model.assistant != nil && model.assistant != .thinking)
+    }
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    #if DEBUG
-                    if UserDefaults.standard.string(forKey: "PikoBenchmarkCaptureFixture") != nil {
-                        Text("Developer fixture replay. Microphone input is discarded.")
-                            .font(.caption)
-                            .foregroundStyle(theme.ink2)
+            ZStack {
+                theme.ground.ignoresSafeArea()
+                if let shownMoment {
+                    MomentStage(answer: shownMoment, onFace: { face in Task { await model.rememberFace(face) } }) {
+                        Task { await model.tellMoreAboutMoment() }
                     }
-                    #endif
-                    HStack {
-                        Text("Your space")
-                            .font(.subheadline)
-                            .foregroundStyle(theme.ink2)
-                        Spacer()
+                    .task(id: shownMoment) { await model.improveMoment(shownMoment) }
+                    .transition(.opacity)
+                } else {
+                    stage.transition(.opacity)
+                }
+            }
+            .animation(reduceMotion ? nil : .smooth(duration: 0.35), value: model.phase)
+            .animation(reduceMotion ? nil : .smooth(duration: 0.35), value: model.assistant)
+            .safeAreaInset(edge: .bottom) { talkBar }
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button { showHistory = true } label: { Label("Earlier", systemImage: "clock") }
+                        .accessibilityIdentifier("home.earlier")
+                }
+                if shownMoment != nil {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button { model.dismissAssistant() } label: { Label("Close", systemImage: "xmark") }
+                            .accessibilityIdentifier("assistant.dismiss")
+                    }
+                } else {
+                    ToolbarItemGroup(placement: .topBarTrailing) {
                         Button { model.setQuietMode(!model.companionPreferences.quietMode) } label: {
                             Image(systemName: model.companionPreferences.quietMode ? "moon.fill" : "moon")
-                                .font(.title3)
-                                .foregroundStyle(theme.ink2)
-                                .frame(width: 44, height: 44)
                         }
                         .accessibilityLabel(model.companionPreferences.quietMode ? "Turn Quiet mode off" : "Turn Quiet mode on")
                         .accessibilityIdentifier("companion.quiet")
-                        Button { showSetup = true } label: {
-                            Image(systemName: "questionmark.circle")
-                                .font(.title3)
-                                .foregroundStyle(theme.ink2)
-                                .frame(width: 44, height: 44)
-                        }
-                        .accessibilityLabel("How to use Piko")
-                    }
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text("A little less\non your mind.")
-                            .font(.largeTitle.weight(.semibold))
-                            .tracking(-0.8)
-                            .foregroundStyle(theme.ink)
-                            .accessibilityAddTraits(.isHeader)
-                        Text("Piko is here. No rush.")
-                            .font(.subheadline)
-                            .foregroundStyle(theme.ink2)
-                    }
-                    .padding(.vertical, 12)
-                    if let greeting = model.greeting {
-                        HStack(alignment: .top, spacing: 12) {
-                            Text(greeting)
-                                .font(.subheadline)
-                                .foregroundStyle(theme.ink)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                            Button { model.dismissGreeting() } label: {
-                                Image(systemName: "xmark")
-                                    .foregroundStyle(theme.ink2)
-                                    .frame(width: 32, height: 32)
-                            }
-                            .accessibilityLabel("Dismiss Piko's greeting")
-                            .accessibilityIdentifier("companion.dismissGreeting")
-                        }
-                        .padding(16)
-                        .background(theme.card, in: RoundedRectangle(cornerRadius: 18))
-                        .accessibilityIdentifier("companion.greeting")
-                    }
-                    if model.phase == .capturing || model.phase == .tidying { pikoBubble }
-                    if let assistant = model.assistant { assistantBubble(assistant) }
-                    if model.hasText || model.phase == .capturing || model.phase == .tidying {
-                        yourBubble
-                    }
-                    if let error = model.error { errorBubble(error) }
-                    if let notice = model.notice {
-                        Text(notice)
-                            .font(.subheadline)
-                            .foregroundStyle(theme.ink2)
-                            .padding(.horizontal, 6)
-                    }
-                    HStack(alignment: .bottom, spacing: 6) {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text("piko.")
-                                .font(.title3.weight(.bold))
-                                .foregroundStyle(theme.ink)
-                            Text(model.companionPreferences.quietMode ? "Quiet, but still here." : "Here when you need me.")
-                                .font(.subheadline)
-                                .foregroundStyle(theme.ink2)
-                        }
-                        .padding(.bottom, 30)
-                        Spacer(minLength: 0)
-                        if model.isCompanionActive {
-                            CompanionPet(model: model, isActive: isPetVisible && !showSetup)
-                                .frame(width: 172, height: 215)
-                                .onScrollVisibilityChange(threshold: 0.1) { isPetVisible = $0 }
-                                .accessibilityIdentifier("companion.pet")
-                        } else {
-                            Color.clear.frame(width: 172, height: 215)
-                        }
+                        Button { showSetup = true } label: { Image(systemName: "questionmark") }
+                            .accessibilityLabel("How to use Piko")
                     }
                 }
-                .padding(.horizontal, 20)
-                .padding(.top, 4)
-                .padding(.bottom, 24)
-                .animation(.spring(duration: 0.4), value: model.phase)
-                .animation(.spring(duration: 0.4), value: model.assistant)
-            }
-            .scrollDismissesKeyboard(.interactively)
-            .background(theme.ground)
-            .safeAreaInset(edge: .bottom) { talkBar }
-            .toolbar {
                 ToolbarItemGroup(placement: .keyboard) {
-                    Spacer()
-                    Button("Done") { isEditing = false; isTypingRequest = false }
+                    // Not while typing a request: it would sit right beside Send.
+                    if isEditing {
+                        Spacer()
+                        Button("Done") { isEditing = false }
+                    }
                 }
             }
-            .toolbarVisibility(.hidden, for: .navigationBar)
+            .toolbarBackgroundVisibility(.hidden, for: .navigationBar)
+            .tint(theme.ink)
             .sheet(isPresented: $showSetup) { OnboardingView(isPresented: $showSetup) }
+            .sheet(isPresented: $showHistory) { history }
             .onChange(of: model.text) { _, _ in copiedText = nil }
             .onAppear {
                 isHomeVisible = true
@@ -2218,64 +2233,133 @@ struct ArmView: View {
                 isHomeVisible = false
                 model.setCompanionActive(false)
             }
-            .onChange(of: showSetup) { _, showing in
-                model.setCompanionActive(!showing && isHomeVisible && scenePhase == .active)
+            .onChange(of: showSetup || showHistory) { _, covered in
+                model.setCompanionActive(!covered && isHomeVisible && scenePhase == .active)
             }
         }
     }
 
-    // MARK: Piko speaks
+    // MARK: The stage
 
-    private var pikoBubble: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text(pikoLine)
-                .font(.system(size: 30, weight: .semibold, design: .rounded))
-                .tracking(-0.6)
-                .foregroundStyle(theme.ink)
-                .fixedSize(horizontal: false, vertical: true)
-                .contentTransition(.opacity)
-            if model.phase == .capturing {
-                VoiceWave(activity: model.activity, tint: theme.accent)
-                    .frame(height: 44)
-            } else {
-                Text(pikoHint)
+    private var stage: some View {
+        GeometryReader { space in
+            ScrollView {
+                VStack(spacing: 20) {
+                    #if DEBUG
+                    if UserDefaults.standard.string(forKey: "PikoBenchmarkCaptureFixture") != nil {
+                        Text("Developer fixture replay. Microphone input is discarded.")
+                            .font(.caption)
+                            .foregroundStyle(theme.ink2)
+                    }
+                    #endif
+                    CompanionPet(model: model, isActive: !showSetup && !showHistory)
+                        .frame(width: hasContent ? 120 : 232, height: hasContent ? 120 : 232)
+                        .accessibilityIdentifier("companion.pet")
+                    if let line = stageLine {
+                        Text(line)
+                            .font(.title.weight(.semibold))
+                            .foregroundStyle(theme.ink)
+                            .multilineTextAlignment(.center)
+                            .contentTransition(.opacity)
+                            .accessibilityAddTraits(.isHeader)
+                    }
+                    if !hasContent, model.assistant == nil { invitation }
+                    if model.phase == .capturing {
+                        VoiceWave(activity: model.activity, tint: theme.accent).frame(height: 44)
+                    }
+                    if model.assistant == .thinking {
+                        Button("Cancel") { model.dismissAssistant() }
+                            .buttonStyle(.pikoQuiet)
+                            .disabled(model.isExecutingTools)
+                            .accessibilityLabel("Cancel planning")
+                            .accessibilityIdentifier("assistant.dismiss")
+                    } else if !isHearing, let assistant = model.assistant {
+                        assistantBubble(assistant)
+                    }
+                    if model.needsSpeechDownload {
+                        Button("Download the speech pack") { Task { await model.downloadSpeechAssets() } }
+                            .buttonStyle(.pikoQuiet)
+                            .disabled(model.isBusy)
+                    }
+                    if model.hasText {
+                        if model.canEdit { yourBubble } else {
+                            Text(model.text)
+                                .font(.title3)
+                                .foregroundStyle(theme.ink2)
+                                .multilineTextAlignment(.center)
+                                .accessibilityIdentifier("home.transcript")
+                        }
+                    }
+                    if let error = model.error { errorBubble(error) }
+                    if let notice = model.notice {
+                        Text(notice)
+                            .font(.subheadline)
+                            .foregroundStyle(theme.ink2)
+                            .multilineTextAlignment(.center)
+                    }
+                }
+                .padding(.horizontal, 20)
+                .padding(.vertical, 16)
+                .frame(maxWidth: .infinity, minHeight: space.size.height, alignment: hasContent ? .top : .center)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .scrollDismissesKeyboard(.interactively)
+            .simultaneousGesture(DragGesture(minimumDistance: 30).onEnded { drag in
+                // With nothing to scroll, swiping up brings back what was asked before.
+                guard !hasContent, drag.translation.height < -70,
+                      abs(drag.translation.width) < -drag.translation.height / 2 else { return }
+                showHistory = true
+            })
+        }
+    }
+
+    private var stageLine: String? {
+        if model.phase == .capturing { return "I’m listening." }
+        if model.phase == .tidying { return "Thinking it over…" }
+        if model.assistant == .thinking { return "Sorting that out…" }
+        return hasContent ? nil : "What’s on your mind?"
+    }
+
+    @ViewBuilder
+    private var invitation: some View {
+        if let greeting = model.greeting {
+            HStack(spacing: 8) {
+                Text(greeting)
                     .font(.body)
                     .foregroundStyle(theme.ink2)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            if model.needsSpeechDownload {
-                Button("Download the speech pack") {
-                    Task { await model.downloadSpeechAssets() }
+                    .multilineTextAlignment(.center)
+                Button { model.dismissGreeting() } label: {
+                    Image(systemName: "xmark")
+                        .foregroundStyle(theme.ink2)
+                        .frame(width: 44, height: 44)
                 }
-                .buttonStyle(.pikoQuiet)
-                .disabled(model.isBusy)
-                .padding(.top, 4)
+                .accessibilityLabel("Dismiss Piko's greeting")
+                .accessibilityIdentifier("companion.dismissGreeting")
             }
-        }
-        .bubble(from: .piko, fill: theme.card)
-        .accessibilityElement(children: .combine)
-    }
-
-    private var pikoLine: String {
-        switch model.phase {
-        case .capturing: "I’m listening."
-        case .tidying: "Thinking it over…"
-        case .armed, .idle: "What’s on your mind?"
+            .accessibilityIdentifier("companion.greeting")
+        } else {
+            Text("Find a photo, set a reminder, or ask about something you told me.")
+                .font(.body)
+                .foregroundStyle(theme.ink2)
+                .multilineTextAlignment(.center)
         }
     }
 
-    private var pikoHint: String {
-        switch model.phase {
-        case .tidying: "Sorting what you said into the right place."
-        default: "A reminder, an idea, how today felt — or ask “what did I say about…?”"
+    private var history: some View {
+        NavigationStack {
+            HistoryView(app: model.app)
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) { Button("Done") { showHistory = false } }
+                }
         }
+        .pikoThemed(model.skin)
     }
 
     // MARK: You speak
 
     private var yourBubble: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(model.canEdit ? "You said" : "Hearing you…")
+            Text("You said")
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(theme.ink2)
 
@@ -2285,38 +2369,35 @@ struct ArmView: View {
                 .scrollContentBackground(.hidden)
                 .frame(minHeight: 72, maxHeight: 180)
                 .focused($isEditing)
-                .disabled(!model.canEdit)
                 .accessibilityLabel("Dictation text")
                 .accessibilityIdentifier("home.transcript")
 
-            if model.canEdit && model.hasText {
-                HStack(spacing: 10) {
-                    Button {
-                        UIPasteboard.general.string = model.text
-                        copiedText = model.text
-                    } label: {
-                        Label(copiedText == model.text ? "Copied" : "Copy",
-                              systemImage: copiedText == model.text ? "checkmark" : "doc.on.doc")
-                            .labelStyle(.iconOnly)
-                    }
-                    .buttonStyle(.pikoQuiet)
-                    ShareLink(item: model.text) {
-                        Label("Share", systemImage: "square.and.arrow.up")
-                            .labelStyle(.iconOnly)
-                    }
-                    .buttonStyle(.pikoQuiet)
-                    Spacer(minLength: 0)
-                    Button {
-                        model.text = ""
-                        isEditing = false
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(theme.ink2)
-                            .frame(width: 44, height: 44)
-                    }
-                    .accessibilityLabel("Clear text from Home")
+            HStack(spacing: 10) {
+                Button {
+                    UIPasteboard.general.string = model.text
+                    copiedText = model.text
+                } label: {
+                    Label(copiedText == model.text ? "Copied" : "Copy",
+                          systemImage: copiedText == model.text ? "checkmark" : "doc.on.doc")
+                        .labelStyle(.iconOnly)
                 }
+                .buttonStyle(.pikoQuiet)
+                ShareLink(item: model.text) {
+                    Label("Share", systemImage: "square.and.arrow.up")
+                        .labelStyle(.iconOnly)
+                }
+                .buttonStyle(.pikoQuiet)
+                Spacer(minLength: 0)
+                Button {
+                    model.text = ""
+                    isEditing = false
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(theme.ink2)
+                        .frame(width: 44, height: 44)
+                }
+                .accessibilityLabel("Clear text from Home")
             }
         }
         .bubble(from: .you, fill: theme.wash)
@@ -2334,18 +2415,14 @@ struct ArmView: View {
                     Button { model.dismissAssistant() } label: {
                         Image(systemName: "xmark")
                             .foregroundStyle(theme.ink2)
-                            .frame(width: 32, height: 32)
+                            .frame(width: 44, height: 44)
                     }
                     .disabled(model.isExecutingTools)
-                    .accessibilityLabel(state == .thinking ? "Cancel planning" : "Dismiss Piko's response")
+                    .accessibilityLabel("Dismiss Piko's response")
                     .accessibilityIdentifier("assistant.dismiss")
                 }
                 switch state {
-                case .thinking:
-                    HStack(spacing: 10) {
-                        Text("Sorting that out…").font(.headline).foregroundStyle(theme.ink)
-                        ProgressView().tint(theme.accent)
-                    }
+                case .thinking, .moments: EmptyView()
                 case .contextProposals(let card):
                     ContextProposalCard(card: card,
                         onSaveAll: { await model.saveProposalCard($0) },
@@ -2479,55 +2556,21 @@ struct ArmView: View {
 
     private var talkBar: some View {
         VStack(spacing: 10) {
-            HStack(spacing: 12) {
-                TextField("Ask Piko...", text: $typedRequest)
-                    .font(.body)
-                    .foregroundStyle(theme.ink)
-                    .submitLabel(.send)
-                    .focused($isTypingRequest)
-                    .onChange(of: isTypingRequest) { _, focused in
-                        if focused { model.prewarmDecisionModel() }
+            if isTypingOpen { requestField } else {
+                HStack(spacing: 10) {
+                    talkButton
+                    Button { isTypingOpen = true } label: {
+                        Image(systemName: "keyboard")
+                            .font(.title3)
+                            .foregroundStyle(theme.ink)
+                            .frame(width: 64, height: 64)
+                            .background(theme.card, in: Circle())
                     }
                     .disabled(!model.canSubmitRequest)
-                    .onSubmit { sendTypedRequest() }
-                    .accessibilityIdentifier("home.request")
-                Button { sendTypedRequest() } label: {
-                    Image(systemName: "arrow.up")
-                        .font(.headline)
-                        .foregroundStyle(theme.onPiko)
-                        .frame(width: 40, height: 40)
-                        .background(theme.piko, in: Circle())
+                    .accessibilityLabel("Type to Piko")
+                    .accessibilityIdentifier("home.type")
                 }
-                .disabled(!model.canSubmitRequest || typedRequest.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                .accessibilityLabel("Send request to Piko")
-                .accessibilityIdentifier("home.send")
             }
-            .padding(.leading, 16)
-            .padding(.trailing, 6)
-            .padding(.vertical, 6)
-            .background(theme.card, in: RoundedRectangle(cornerRadius: 22))
-            Button {
-                isEditing = false
-                isTypingRequest = false
-                Task { await model.toggleCapture() }
-            } label: {
-                HStack(spacing: 12) {
-                    if model.isBusy || model.phase == .tidying {
-                        ProgressView().tint(theme.onPiko)
-                    } else {
-                        Image(systemName: model.phase == .capturing ? "stop.fill" : "mic.fill")
-                            .contentTransition(.symbolEffect(.replace))
-                    }
-                    Text(talkTitle)
-                }
-                .font(.title3.weight(.semibold))
-                .frame(maxWidth: .infinity, minHeight: 64)
-            }
-            .buttonStyle(.piko)
-            .disabled(model.isBusy || model.isExecutingTools || model.assistant == .thinking || model.phase == .tidying)
-            .accessibilityIdentifier("home.dictate")
-            .sensoryFeedback(.impact(weight: .medium), trigger: model.phase == .capturing)
-
             Label("Heard and kept on this iPhone", systemImage: "lock.fill")
                 .font(.footnote)
                 .foregroundStyle(theme.ink2)
@@ -2538,12 +2581,79 @@ struct ArmView: View {
         .background(theme.ground)
     }
 
+    private var requestField: some View {
+        HStack(spacing: 4) {
+            Button {
+                typedRequest = ""
+                isTypingRequest = false
+                isTypingOpen = false
+            } label: {
+                Image(systemName: "mic")
+                    .font(.headline)
+                    .foregroundStyle(theme.ink2)
+                    .frame(width: 44, height: 44)
+            }
+            .accessibilityLabel("Talk instead")
+            TextField("Ask Piko...", text: $typedRequest)
+                .font(.body)
+                .foregroundStyle(theme.ink)
+                .submitLabel(.send)
+                .focused($isTypingRequest)
+                .onAppear { isTypingRequest = true }
+                .onChange(of: isTypingRequest) { _, focused in
+                    if focused { model.prewarmDecisionModel() } else { isTypingOpen = !typedRequest.isEmpty }
+                }
+                .disabled(!model.canSubmitRequest)
+                .onSubmit { sendTypedRequest() }
+                .accessibilityIdentifier("home.request")
+            Button { sendTypedRequest() } label: {
+                Image(systemName: "arrow.up")
+                    .font(.headline)
+                    .foregroundStyle(theme.onPiko)
+                    .frame(width: 44, height: 44)
+                    .background(theme.piko, in: Circle())
+            }
+            .disabled(!model.canSubmitRequest || typedRequest.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            .accessibilityLabel("Send request to Piko")
+            .accessibilityIdentifier("home.send")
+        }
+        .padding(.leading, 6)
+        .padding(.trailing, 6)
+        .padding(.vertical, 6)
+        .background(theme.card, in: Capsule())
+    }
+
+    private var talkButton: some View {
+        Button {
+            isEditing = false
+            Task { await model.toggleCapture() }
+        } label: {
+            HStack(spacing: 12) {
+                if model.isBusy || model.phase == .tidying {
+                    ProgressView().tint(theme.onPiko)
+                } else {
+                    Image(systemName: model.phase == .capturing ? "stop.fill" : "mic.fill")
+                        .contentTransition(.symbolEffect(.replace))
+                }
+                Text(talkTitle)
+            }
+            .font(.title3.weight(.semibold))
+            .frame(maxWidth: .infinity, minHeight: 64)
+        }
+        .buttonStyle(.piko)
+        .disabled(model.isBusy || model.isExecutingTools || model.assistant == .thinking || model.phase == .tidying)
+        .accessibilityIdentifier("home.dictate")
+        .sensoryFeedback(.impact(weight: .medium), trigger: model.phase == .capturing)
+    }
+
     private func sendTypedRequest() {
         let request = typedRequest
         isTypingRequest = false
         Task {
-            let accepted = await model.submitTypedRequest(request)
-            if accepted, typedRequest == request { typedRequest = "" }
+            _ = await model.submitTypedRequest(request) {
+                typedRequest = ""
+                isTypingOpen = false
+            }
         }
     }
 
