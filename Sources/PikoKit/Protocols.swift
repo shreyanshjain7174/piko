@@ -44,6 +44,9 @@ public protocol Memory: Sendable {
     func lexicon(limit: Int) async -> [String]
     func nearestEdits(to text: String, limit: Int) async -> [EditPair]
     func search(_ query: String, limit: Int) async -> [CaptureResult]
+    /// The user's own notes closest in meaning to `question`, closest first, even with no word in
+    /// common. A close note is not proof of an answer: check it before relying on it.
+    func notes(closestTo question: String, limit: Int) async -> [CaptureResult]
     func delete(_ id: UUID) async
 
     /// Append real conversation evidence; capture results already insert their own user turn.
@@ -64,6 +67,18 @@ public protocol Memory: Sendable {
     func entity(id: String) async throws -> MemoryEntity?
     func entities(matching query: String?, limit: Int) async throws -> [MemoryEntity]
     func forgetEntity(id: String) async throws
+}
+
+extension Memory {
+    public func notes(closestTo question: String, limit: Int) async -> [CaptureResult] { [] }
+}
+
+/// Puts sentences in one space, where those that mean the same sit close together.
+/// Every vector is unit length, so closeness is a dot product.
+public protocol MeaningEncoder: Sendable {
+    /// Stored with every vector, so a new model starts over instead of mixing two spaces.
+    var name: String { get }
+    func vector(for text: String, isQuestion: Bool) async throws -> [Float]
 }
 
 public enum PikoError: Error, Sendable {

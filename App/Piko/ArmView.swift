@@ -1251,12 +1251,22 @@ final class HomeViewModel: ObservableObject {
                     return
                 }
             }
-            if result.route == .recall {
+            // Any question may be about something they said before, however it is worded.
+            let asksPiko = result.route == .recall
+                || (clarification == nil && NoteAnswer.isQuestion(result.shipped))
+            let said = asksPiko ? await app.noteAnswer.note(answering: result.shipped, asking: result.id) : nil
+            guard isCurrent(requestID, session: session) else { return }
+            if result.route == .recall || said?.isSure == true {
                 clarification = nil
-                let history = try await quotedHistory(for: result, requestID: requestID, session: session)
-                guard isCurrent(requestID, session: session) else { return }
-                let answer = try await RuleOrganizer().answer(result.shipped, from: history)
-                guard isCurrent(requestID, session: session) else { return }
+                let answer: String
+                if let said {
+                    answer = said.reply
+                } else {
+                    let history = try await quotedHistory(for: result, requestID: requestID, session: session)
+                    guard isCurrent(requestID, session: session) else { return }
+                    answer = try await RuleOrganizer().answer(result.shipped, from: history)
+                    guard isCurrent(requestID, session: session) else { return }
+                }
                 engineCaption = "Rules · Quoted dictation history"
                 assistant = .answer(answer)
                 // A history quote may contain a previously forgotten value. Do not retain it
@@ -1289,7 +1299,8 @@ final class HomeViewModel: ObservableObject {
                 guard isCurrent(requestID, session: session) else { return }
                 engineCaption = Self.caption(for: decision.source)
                 switch decision.decision {
-                case .answer(let answer), .unknown(let answer):
+                case .answer(var answer), .unknown(var answer):
+                    if case .unknown = decision.decision, let said { answer = said.reply }
                     assistant = .answer(answer)
                     showIsland(LiveActivityContent.islandStatus(for: decision.decision))
                     recordExchange(user: result.shipped, reply: answer, requestID: requestID, session: session)

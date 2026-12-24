@@ -83,6 +83,9 @@ actor PublishingMemory: Memory {
     func lexicon(limit: Int) async -> [String] { await underlying.lexicon(limit: limit) }
     func nearestEdits(to text: String, limit: Int) async -> [EditPair] { await underlying.nearestEdits(to: text, limit: limit) }
     func search(_ query: String, limit: Int) async -> [CaptureResult] { await underlying.search(query, limit: limit) }
+    func notes(closestTo question: String, limit: Int) async -> [CaptureResult] {
+        await underlying.notes(closestTo: question, limit: limit)
+    }
     func delete(_ id: UUID) async { await underlying.delete(id) }
     func appendTurn(session: UUID, role: MemoryTurn.Role, text: String, at: Date) async throws -> MemoryTurn {
         try Task.checkCancellation()

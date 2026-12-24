@@ -4,10 +4,18 @@ import PikoMind
 
 /// Compatibility adapter. PikoMind owns the same SQLite file; callers keep using Memory.
 public actor SQLiteMemory: Memory {
-    private let store: SQLiteStore
+    /// Below this, a note has nothing to do with the question. Set from 50 questions on made-up
+    /// notes: 9 in 10 right notes score above 0.55. It only trims; it cannot tell known from unknown.
+    static let closeEnough: Float = 0.45
 
-    public init(path: URL) throws {
+    private let store: SQLiteStore
+    private let encoder: (any MeaningEncoder)?
+    private var reading: Task<Void, Never>?
+
+    /// Without an encoder, notes are found by their words only.
+    public init(path: URL, encoder: (any MeaningEncoder)? = nil) throws {
         store = try SQLiteStore(path: path)
+        self.encoder = encoder
     }
 
     #if DEBUG
@@ -16,7 +24,10 @@ public actor SQLiteMemory: Memory {
     }
     #endif
 
-    public func record(_ result: CaptureResult) async { await store.record(result) }
+    public func record(_ result: CaptureResult) async {
+        await store.record(result)
+        if encoder != nil { Task(priority: .utility) { await readNewNotes() } }
+    }
     public func recordEdit(_ pair: EditPair) async { await store.recordEdit(pair) }
     public func delete(_ id: UUID) async { await store.delete(id) }
     public func lexicon(limit: Int) async -> [String] { await store.lexicon(limit: limit) }
@@ -25,6 +36,40 @@ public actor SQLiteMemory: Memory {
     }
     public func search(_ query: String, limit: Int) async -> [CaptureResult] {
         await store.search(query, limit: limit)
+    }
+    public func notes(closestTo question: String, limit: Int) async -> [CaptureResult] {
+        guard let encoder else { return [] }
+        await readNewNotes()
+        do {
+            let vector = try await encoder.vector(for: question, isQuestion: true)
+            return try await store.notes(closestTo: vector, model: encoder.name, limit: limit,
+                                         atLeast: Self.closeEnough)
+        } catch {
+            print("SQLiteMemory: could not search by meaning: \(error)")
+            return []
+        }
+    }
+    /// Works out the meaning of every note that has none yet. Safe to call at any time:
+    /// calls made while it runs wait for the same run.
+    public func readNewNotes() async {
+        guard let encoder else { return }
+        if let reading { return await reading.value }
+        let task = Task { [store] in
+            do {
+                while case let notes = try await store.notesWithoutMeaning(model: encoder.name, limit: 32),
+                      !notes.isEmpty {
+                    for note in notes {
+                        let vector = try await encoder.vector(for: note.text, isQuestion: false)
+                        try await store.saveMeaning(vector, ofTurn: note.turn, model: encoder.name)
+                    }
+                }
+            } catch {
+                print("SQLiteMemory: could not read notes for meaning: \(error)")
+            }
+        }
+        reading = task
+        await task.value
+        reading = nil
     }
     public func appendTurn(session: UUID, role: MemoryTurn.Role, text: String, at: Date) async throws -> MemoryTurn {
         try Task.checkCancellation()

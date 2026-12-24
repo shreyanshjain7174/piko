@@ -112,8 +112,29 @@ An optional entity ID links facts to entities. Source/entity foreign keys become
 referenced row is deleted, so retaining facts cannot prevent turn expiry. Entities include
 JSON-text aliases and an optional contact ID; alias indexing is deferred. Embeddings retain
 SQLite rowid-addressable vector blobs with dimensions, model/owner identity and a Float16/int8
-encoding tag. These are storage
-shapes only, with no extraction, inference, recall, photo, maintenance or settings API yet.
+encoding tag. Only turns have vectors so far; facts and entities do not.
+
+**Finding a note by meaning.** A bundled 32 MB sentence model (`models/meaning`, built by
+`scripts/prepare-meaning-model.py` from bge-small-en-v1.5, MIT) turns each note into 384 numbers,
+stored as int8. A question goes through the same model, every stored vector is compared, and the 8
+closest notes go to `NoteAnswer`. Apple's on-device language model then picks the note that
+answers, or none, and looks at that one note again to check that it really does. It never writes
+the reply: Piko answers with the user's own words and the date. A note that fails the second look
+is only used when Piko would otherwise say it does not know, and then starts with "I'm not sure".
+Without Apple Intelligence, Piko falls back to matching words.
+
+- Earlier questions are not notes, and a question with no subject ("What now?") matches nothing.
+- Forgetting a fact marks the note it came from as `hidden`. That note stays in History but is
+  never found by meaning again, even with a later model.
+- Measured on a Mac with macOS 27 and made-up notes, not yet on an iPhone. 50 questions that
+  mostly share no words with their note: the right note came first 44 times and was in the first 5
+  every time. After picking and checking, 56 of 70 questions were answered outright, 10 more as
+  "I'm not sure, but", and 2 of 40 questions the notes do not answer got a note as if it were sure.
+- Apple's default filter refuses some everyday notes, such as a doctor's advice about salt. Picking
+  uses `permissiveContentTransformations`, Apple's setting for work on the user's own text. The
+  model can still only answer with a number, or yes or no.
+- The model reads English. Hinglish has not been measured.
+
 Owner-scoped AFTER DELETE triggers remove every embedding model for deleted turns
 (`ownerKind = 'turn'`, `ownerID = CAST(old.lsn AS TEXT)`), facts (`'fact'`, `old.key`) and
 entities (`'entity'`, `old.id`). Other IDs and same-ID owners of other kinds are untouched;

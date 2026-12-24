@@ -42,6 +42,11 @@ targets:
         type: folder
         buildPhase: resources
         optional: true
+      # Written by scripts/prepare-meaning-model.py. Without it notes are found by their words only.
+      - path: ../models/meaning
+        type: folder
+        buildPhase: resources
+        optional: true
     preBuildScripts:
       - name: Stage verified Whisper benchmark assets
         basedOnDependencyAnalysis: false
