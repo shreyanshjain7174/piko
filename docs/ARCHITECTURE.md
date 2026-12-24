@@ -128,8 +128,11 @@ Without Apple Intelligence, Piko falls back to matching words.
   never found by meaning again, even with a later model.
 - Measured on a Mac with macOS 27 and made-up notes, not yet on an iPhone. 50 questions that
   mostly share no words with their note: the right note came first 44 times and was in the first 5
-  every time. After picking and checking, 45 of 50 were answered outright, and 2 of 25 questions
-  the notes do not answer got a note anyway. On 20 fresh questions, 15 were answered outright.
+  every time. After picking and checking, 56 of 70 questions were answered outright, 10 more as
+  "I'm not sure, but", and 2 of 40 questions the notes do not answer got a note as if it were sure.
+- Apple's default filter refuses some everyday notes, such as a doctor's advice about salt. Picking
+  uses `permissiveContentTransformations`, Apple's setting for work on the user's own text. The
+  model can still only answer with a number, or yes or no.
 - The model reads English. Hinglish has not been measured.
 
 Owner-scoped AFTER DELETE triggers remove every embedding model for deleted turns
