@@ -57,7 +57,8 @@ final class PhotoRecall: ObservableObject {
         let people = try PhotoPeople(grouper: AppleFaceGrouper(directory: folder.appendingPathComponent("faces")),
                                      namesFile: folder.appendingPathComponent("names.json"))
         let made = Engine(store: store,
-                          indexer: PhotoIndexer(source: PhotoKitSource(), encoder: encoder, store: store, people: people),
+                          indexer: PhotoIndexer(source: PhotoKitSource(), encoder: encoder, store: store, people: people,
+                                                listener: SpeechVideoListener()),
                           search: PhotoSearch(encoder: encoder, store: store), encoder: encoder, people: people)
         engine = made
         return made

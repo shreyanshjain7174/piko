@@ -81,6 +81,17 @@ struct MomentQueryTests {
         #expect(parse(request)?.scene == scene)
     }
 
+    @Test(arguments: [
+        ("find the video where she is singing dancing queen", "", "dancing queen"),
+        ("find the video of the party where he says happy birthday grandma", "the party", "happy birthday grandma"),
+        ("find the dance video with the song that goes hold me closer", "dance", "hold me closer"),
+    ])
+    func hearsRememberedWords(_ request: String, _ scene: String, _ heard: String) {
+        #expect(parse(request)?.scene == scene)
+        #expect(parse(request)?.heard == heard)
+        #expect(parse("find the photo of the choir")?.heard == nil)
+    }
+
     @Test func knowsAKnownNameInLowerCaseAndTheOwner() throws {
         let query = try #require(parse("find riya's birthday photo")).naming(["Riya"])
         #expect(query.people == ["Riya"])

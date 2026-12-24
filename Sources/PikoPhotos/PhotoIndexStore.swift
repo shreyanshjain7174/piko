@@ -60,6 +60,10 @@ public actor PhotoIndexStore {
                 video INTEGER NOT NULL, selfie INTEGER NOT NULL, screenshot INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS frame(asset TEXT NOT NULL REFERENCES asset(id) ON DELETE CASCADE,
                 second REAL NOT NULL, vector BLOB NOT NULL, PRIMARY KEY(asset, second));
+            CREATE TABLE IF NOT EXISTS listened(asset TEXT PRIMARY KEY REFERENCES asset(id) ON DELETE CASCADE);
+            CREATE TABLE IF NOT EXISTS heard(asset TEXT NOT NULL REFERENCES asset(id) ON DELETE CASCADE,
+                second REAL NOT NULL, text TEXT NOT NULL);
+            CREATE INDEX IF NOT EXISTS heard_asset ON heard(asset);
             """)
         // Vectors from two models cannot be compared, so a new model starts over.
         var stored: String?
@@ -109,6 +113,51 @@ public actor PhotoIndexStore {
             found.insert(Self.text(row, 0))
         }
         return found
+    }
+
+    public func saveWords(_ words: [(second: Double, text: String)], for id: String) throws {
+        try Self.execute(connection, "BEGIN IMMEDIATE")
+        do {
+            try Self.query(connection, "DELETE FROM heard WHERE asset = ?", [.text(id)])
+            for phrase in words {
+                try Self.query(connection, "INSERT INTO heard VALUES(?, ?, ?)", [.text(id), .number(phrase.second), .text(phrase.text)])
+            }
+            try Self.query(connection, "INSERT OR REPLACE INTO listened VALUES(?)", [.text(id)])
+            try Self.execute(connection, "COMMIT")
+        } catch {
+            try? Self.execute(connection, "ROLLBACK")
+            throw error
+        }
+    }
+
+    public func listened() throws -> Set<String> {
+        var found: Set<String> = []
+        try Self.query(connection, "SELECT asset FROM listened") { found.insert(Self.text($0, 0)) }
+        return found
+    }
+
+    /// Videos in which most of these words are heard, with the share heard and where it starts.
+    public func hearing(_ words: String) throws -> [String: (share: Double, second: Double)] {
+        let wanted = Self.words(words)
+        guard !wanted.isEmpty else { return [:] }
+        var heard: [String: (words: Set<String>, best: Int, second: Double)] = [:]
+        try Self.query(connection, "SELECT asset, second, text FROM heard ORDER BY asset, second") { row in
+            let shared = Self.words(Self.text(row, 2)).intersection(wanted)
+            guard !shared.isEmpty else { return }
+            var entry = heard[Self.text(row, 0)] ?? ([], 0, 0)
+            entry.words.formUnion(shared)
+            if shared.count > entry.best { (entry.best, entry.second) = (shared.count, sqlite3_column_double(row, 1)) }
+            heard[Self.text(row, 0)] = entry
+        }
+        return heard.compactMapValues { entry in
+            let share = Double(entry.words.count) / Double(wanted.count)
+            return share >= 0.6 ? (share, entry.second) : nil
+        }
+    }
+
+    private static func words(_ text: String) -> Set<String> {
+        Set(text.lowercased().replacingOccurrences(of: "\u{2019}", with: "'")
+            .split { !$0.isLetter && !$0.isNumber && $0 != "'" }.map(String.init))
     }
 
     public func selfies() throws -> Set<String> {

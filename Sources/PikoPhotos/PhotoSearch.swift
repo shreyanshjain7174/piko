@@ -37,7 +37,21 @@ public struct PhotoSearch: Sendable {
             let length = vector.reduce(0) { $0 + $1 * $1 }.squareRoot()
             vector = vector.map { $0 / max(length, .leastNormalMagnitude) }
         }
-        let ranked = try await store.nearest(to: vector, matching: query, among: among, excluding: excluding, limit: limit * 5)
+        // Remembered words pick the video; what it looks like only settles ties.
+        var hearing: [String: (share: Double, second: Double)] = [:]
+        if let words = query.heard { hearing = try await store.hearing(words) }
+        let heard = Set(hearing.keys)
+        let allowed = heard.isEmpty ? among : (among?.intersection(heard) ?? heard)
+        var ranked = try await store.nearest(to: vector, matching: query, among: allowed, excluding: excluding, limit: limit * 5)
+        if !heard.isEmpty {
+            for index in ranked.indices {
+                if let second = hearing[ranked[index].record.id]?.second { ranked[index].second = second }
+            }
+            ranked.sort { first, other in
+                let share = hearing[first.record.id]?.share ?? 0, otherShare = hearing[other.record.id]?.share ?? 0
+                return share == otherShare ? first.closeness > other.closeness : share > otherShare
+            }
+        }
         var kept: [PhotoIndexStore.Match] = []
         for match in ranked where kept.count < limit {
             let repeats = kept.contains { other in
@@ -46,6 +60,7 @@ public struct PhotoSearch: Sendable {
             }
             if !repeats { kept.append(match) }
         }
-        return Result(matches: kept, isConfident: (kept.first?.closeness ?? 0) >= Self.confident)
+        let isConfident = query.heard == nil ? (kept.first?.closeness ?? 0) >= Self.confident : !heard.isEmpty
+        return Result(matches: kept, isConfident: isConfident)
     }
 }

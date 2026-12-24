@@ -45,6 +45,11 @@ private final class DrawnLibrary: PhotoSource {
     }
 }
 
+private struct WrittenWords: VideoListener {
+    let words: [String: [(second: Double, text: String)]]
+    func words(in record: PhotoRecord) async -> [(second: Double, text: String)]? { words[record.id] }
+}
+
 struct PhotoIndexTests {
     private let red: [UInt8] = [255, 0, 0], green: [UInt8] = [0, 255, 0], blue: [UInt8] = [0, 0, 255]
     private let file = FileManager.default.temporaryDirectory
@@ -112,6 +117,29 @@ struct PhotoIndexTests {
         let query = MomentQuery.refine(MomentQuery(scene: "red", kind: .photo), with: "no, it was blue")
         let found = try await PhotoSearch(encoder: ColourEncoder(), store: store).find(query, excluding: ["red"])
         #expect(found.matches.first?.record.id == "blue-selfie")
+    }
+
+    @Test func rememberedWordsPickTheVideo() async throws {
+        let source = library()
+        source.entries.withLock {
+            $0.append(.init(record: PhotoRecord(id: "party", created: at(30), modified: at(30), isVideo: true), colours: [(0, blue)]))
+        }
+        let store = try PhotoIndexStore(url: file, encoderName: "colour")
+        let listener = WrittenWords(words: ["party": [(2, "Everyone ready?"), (7.5, "Happy birthday, dear Grandma")]])
+        try await PhotoIndexer(source: source, encoder: ColourEncoder(), store: store, listener: listener).run()
+        #expect(try await store.listened() == ["party"], "clip could not be heard, so it is tried again")
+
+        var query = MomentQuery(scene: "red", kind: .video)
+        query.heard = "happy birthday grandma"
+        let search = PhotoSearch(encoder: ColourEncoder(), store: store)
+        let found = try await search.find(query)
+        #expect(found.matches.map(\.record.id) == ["party"])
+        #expect(found.matches.first?.second == 7.5)
+        #expect(found.isConfident)
+        query.heard = "something nobody said"
+        let guess = try await search.find(query)
+        #expect(guess.matches.first?.record.id == "clip")
+        #expect(!guess.isConfident)
     }
 
     @Test func unchangedPhotosAreNotReadAgain() async throws {

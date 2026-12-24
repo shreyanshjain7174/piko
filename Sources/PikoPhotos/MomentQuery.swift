@@ -17,6 +17,8 @@ public struct MomentQuery: Sendable, Equatable {
     public var people: [String] = []
     /// "Me under a tree".
     public var showsOwner = false
+    /// What was said or sung in the video.
+    public var heard: String?
 
     public init(scene: String, kind: Kind = .any, isSelfie: Bool = false,
                 wantsScreenshot: Bool = false, dates: DateInterval? = nil) {
@@ -57,6 +59,7 @@ extension MomentQuery {
         query.wantsScreenshot = query.wantsScreenshot || correction.wantsScreenshot
         query.dates = correction.dates ?? query.dates
         query.showsOwner = query.showsOwner || correction.showsOwner
+        query.heard = correction.heard ?? query.heard
         if !correction.people.isEmpty { query.people = correction.people }
         return query
     }
@@ -105,6 +108,15 @@ extension MomentQuery {
             dates = found.interval
             scene = scene.replacingOccurrences(of: found.phrase, with: " ")
         }
+        var heard: String?
+        let sound = #"\b(?:where |when |and )?(?:(?:he|she|they|we|i|someone|people)(?:'s|'re| is| are| was| were)? )?(?:says?|said|saying|sings?|sang|singing|shouts?|shouting|(?:to |with )?(?:the |that |a )?(?:song|lyrics?)(?: that)? (?:goes|called|says))\s+["\x{201C}']?(.+?)["\x{201D}']?$"#
+        scene = scene.trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
+        if let regex = try? NSRegularExpression(pattern: sound),
+           let match = regex.firstMatch(in: scene, range: NSRange(scene.startIndex..., in: scene)),
+           let whole = Range(match.range, in: scene), let words = Range(match.range(at: 1), in: scene) {
+            heard = String(scene[words])
+            scene = String(scene[..<whole.lowerBound])
+        }
         let video = matches(#"\b(?:videos?|clips?)\b"#, text)
         let photo = matches(#"\b(?:photos?|pictures?|pics?|selfies?|images?|snaps?|screenshots?)\b"#, text)
         scene = replacing(#"^(?:can you |could you |please |i want to |i need to |help me )*(?:find|show|search(?: for)?|look for|get me|pull up|bring up|open|where(?:'s| is| are)|which|see|do i have|i(?:'m| am) looking for|there (?:was|is)|remember)\b\s*(?:me\b\s*)?"#, in: scene, with: "")
@@ -114,6 +126,7 @@ extension MomentQuery {
         var query = MomentQuery(scene: scene, kind: video == photo ? .any : (video ? .video : .photo),
                                 isSelfie: matches(#"\bselfies?\b"#, text),
                                 wantsScreenshot: matches(#"\bscreenshots?\b"#, text), dates: dates)
+        query.heard = heard
         query.showsOwner = matches(#"\b(?:me|myself|us)\b"#, scene)
         return query
     }

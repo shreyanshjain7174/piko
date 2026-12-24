@@ -22,15 +22,18 @@ public actor PhotoIndexer {
     private let encoder: any PictureEncoder
     private let store: PhotoIndexStore
     private let people: PhotoPeople?
+    private let listener: (any VideoListener)?
     /// Grouping looks at every face again, so it runs now and then, not after each photo.
     private static let photosPerRegroup = 500
     private var isRunning = false
 
-    public init(source: any PhotoSource, encoder: any PictureEncoder, store: PhotoIndexStore, people: PhotoPeople? = nil) {
+    public init(source: any PhotoSource, encoder: any PictureEncoder, store: PhotoIndexStore, people: PhotoPeople? = nil,
+                listener: (any VideoListener)? = nil) {
         self.source = source
         self.encoder = encoder
         self.store = store
         self.people = people
+        self.listener = listener
     }
 
     /// Newest first, so recent photos can be found within seconds of the first run starting.
@@ -63,6 +66,19 @@ public actor PhotoIndexer {
         try Task.checkCancellation()
         // Photos stay searchable by what they show even when faces cannot be grouped.
         try? await people?.regroup()
+        try await listen(to: records)
+    }
+
+    /// Last, because it is slowest and only helps when someone remembers what was said or sung.
+    private func listen(to records: [PhotoRecord]) async throws {
+        guard let listener else { return }
+        let listened = try await store.listened()
+        let videos = records.filter { $0.isVideo && !listened.contains($0.id) }
+            .sorted { ($0.created ?? .distantPast) > ($1.created ?? .distantPast) }
+        for video in videos {
+            try Task.checkCancellation()
+            if let words = await listener.words(in: video) { try await store.saveWords(words, for: video.id) }
+        }
     }
 
     /// False when there was no picture to look at.
