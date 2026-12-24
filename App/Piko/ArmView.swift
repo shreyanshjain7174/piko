@@ -785,7 +785,7 @@ final class HomeViewModel: ObservableObject {
                 guard captureStartupID == captureID else { return }
                 if wasIdle, app.session.currentPhase == .armed { await app.session.disarm() }
                 guard captureStartupID == captureID, responseID == requestID else { return }
-                await app.liveActivityController.end()
+                await app.endTurnActivity()
                 return
             }
             present(error)
@@ -822,9 +822,16 @@ final class HomeViewModel: ObservableObject {
         do { try await prepareSession() } catch { present(error) }
     }
 
+    func setAlwaysListening(_ on: Bool) async {
+        error = nil
+        do { try await app.setAlwaysListening(on) } catch { present(error) }
+        refresh()
+    }
+
     func endSession() async {
         guard !isBusy, !app.captureCoordinator.isTidying else { return }
         isBusy = true
+        app.alwaysListening.set(false)
         defer { isBusy = false; refresh() }
         responseTask?.cancel()
         proposalTask?.cancel()
@@ -2081,7 +2088,7 @@ final class HomeViewModel: ObservableObject {
         }
         pauseWatch?.cancel()
         isFollowUp = false
-        await app.liveActivityController.end()
+        await app.endTurnActivity()
     }
 
     func selectSkin(_ skin: Skin) {

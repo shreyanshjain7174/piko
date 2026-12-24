@@ -54,6 +54,7 @@ private struct PikoRootContent: View {
             guard scenePhase == .active else { app.photos.pause(); return }
             app.photos.catchUp()
             model.prewarmDecisionModel()
+            try? await app.resumeAlwaysListening()
             await model.observe()
         }
         .onChange(of: selection) { _, screen in
@@ -91,6 +92,7 @@ private struct SettingsView: View {
     @Environment(\.pikoTheme) private var theme
     @AppStorage(KeyboardPreferences.autoListenKey, store: UserDefaults(suiteName: AppGroup.identifier))
     private var autoListen = true
+    @AppStorage(AlwaysListening.key) private var alwaysListens = false
 
     var body: some View {
         NavigationStack {
@@ -202,6 +204,21 @@ private struct SettingsView: View {
                 }
 
                 Section {
+                    Toggle("Always listen for “Hey Piko”", isOn: Binding(
+                        get: { alwaysListens },
+                        set: { on in Task { await model.setAlwaysListening(on) } }))
+                    if let error = model.error { Text(error).foregroundStyle(.red) }
+                    DisclosureGroup("Use “Hey Piko” when Piko is closed") {
+                        Text("1. Open Settings › Accessibility › Vocal Shortcuts and tap Set Up or Add Action.\n2. Choose Talk to Piko.\n3. Type Hey Piko, then say it when asked.")
+                            .foregroundStyle(theme.ink2)
+                    }
+                } header: {
+                    Text("Hey Piko")
+                } footer: {
+                    Text("Piko listens for its name on this iPhone and forgets everything else it hears. The orange microphone dot stays on, and the battery drains faster. A phone call or Low Power Mode stops it until you open Piko again.")
+                }
+
+                Section {
                     LabeledContent("Microphone", value: model.microphonePermission)
                     Button {
                         if let url = URL(string: UIApplication.openSettingsURLString) {
@@ -213,7 +230,9 @@ private struct SettingsView: View {
                 } header: {
                     Text("Permissions")
                 } footer: {
-                    Text("While Piko is ready, the microphone stays active and idle audio is discarded. Piko switches itself off after 5 quiet minutes.")
+                    Text(alwaysListens
+                         ? "While Piko is ready, the microphone stays active and idle audio is discarded."
+                         : "While Piko is ready, the microphone stays active and idle audio is discarded. Piko switches itself off after 5 quiet minutes.")
                 }
 
                 Section {

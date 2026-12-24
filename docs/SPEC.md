@@ -5,10 +5,17 @@
 Press, talk, and Piko files what you said — reminders, notes, journal — and later answers
 "what did I say about…?" from your own history, privately on your iPhone.
 
-Piko does not replace Siri or system Dictation, and iOS does not allow a background wake word:
-activation is a press (Action Button, Control Center / Lock Screen control, Siri phrase
-"Talk to Piko", or the app), which briefly foregrounds Piko. Dynamic Island shows listening
-state with a stop button.
+Piko does not replace Siri or system Dictation. Activation is a press (Action Button, Control
+Center / Lock Screen control, Siri phrase "Talk to Piko", or the app) or the name. "Hey Piko"
+works two ways, because iOS does not let a closed app listen:
+
+- **Always listen**, a switch in Settings, off by default. Piko keeps the session it opened on
+  screen, hears its name on this iPhone and drops everything else. The microphone dot stays on.
+  A call, Low Power Mode or Stop ends it.
+- **Vocal Shortcuts** (iOS Accessibility settings) can run Talk to Piko from the phrase while
+  Piko is closed. Not yet checked on an iPhone.
+
+Dynamic Island shows listening state with a stop button.
 
 ## MVP scope (free, on-device)
 
@@ -29,7 +36,7 @@ state with a stop button.
 **Out (deliberately, for this MVP):**
 
 - Cloud, accounts, sync, subscriptions. Premium cloud is chosen from tester demand later.
-- Wake word, replacing Siri, Hindi/Hinglish.
+- Replacing Siri, Hindi/Hinglish.
 - The Pebble accessory, iPad and Mac.
 - Any model we trained ourselves.
 
