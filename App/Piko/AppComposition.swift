@@ -40,6 +40,9 @@ final class AppComposition {
     public let liveActivityController: LiveActivityController
     public let memory: any Memory
     let noteAnswer: NoteAnswer
+    let pictureAnswer: PictureAnswer
+    /// Speaks the reply to a turn that ran off screen. Home has its own.
+    private let speaker = Speaker()
     let publishingMemory: PublishingMemory
     let turnRecorder: AssistantTurnRecorder
     var onPublishFailure: (@MainActor (String) -> Void)?
@@ -76,6 +79,9 @@ final class AppComposition {
     /// Set by the root view so the Island's "Open to confirm" (piko://confirm) lands on Home,
     /// where the pending read-back waits.
     var onConfirmRequested: (@MainActor () -> Void)?
+    /// A picture another app handed over. Home takes it when it is ready.
+    private(set) var openedPicture: CGImage?
+    var onPictureOpened: (@MainActor () -> Void)?
     /// Set by Home so a queued "Ask Piko" re-runs there to its confirm card or question. Home calls
     /// `accepted` once it takes the request; only then does the ask leave the store.
     var onAskRequested: (@MainActor (String, _ accepted: @escaping @MainActor () -> Void) async -> Void)?
@@ -88,12 +94,13 @@ final class AppComposition {
                                  writer: PublishingMemory.Writer? = nil,
                                  harness: ToolHarness? = nil,
                                  pickNote: @escaping NoteAnswer.Pick = { _, _ in nil },
+                                 pictureAnswer: PictureAnswer = PictureAnswer(),
                                  turnAppendBeforeCommit: (@Sendable () -> Void)? = nil) throws -> AppComposition {
         let container = suggestionsContainer ?? historyPath.appendingPathExtension("suggestions")
         try FileManager.default.createDirectory(at: container, withIntermediateDirectories: true)
         return try AppComposition(historyPath: historyPath, decider: decider,
                                   suggestionsContainer: container, writer: writer, harness: harness,
-                                  pickNote: pickNote, turnAppendBeforeCommit: turnAppendBeforeCommit)
+                                  pickNote: pickNote, pictureAnswer: pictureAnswer, turnAppendBeforeCommit: turnAppendBeforeCommit)
     }
     #endif
 
@@ -101,6 +108,7 @@ final class AppComposition {
                  suggestionsContainer: URL? = nil, writer: PublishingMemory.Writer? = nil,
                  harness: ToolHarness? = nil,
                  pickNote: @escaping NoteAnswer.Pick = NoteAnswer.pickOnDevice,
+                 pictureAnswer: PictureAnswer = PictureAnswer(),
                  turnAppendBeforeCommit: (@Sendable () -> Void)? = nil) throws {
         self.decider = decider
         self.testHarness = harness
@@ -146,6 +154,7 @@ final class AppComposition {
         let memory: any Memory = publisher
         self.memory = memory
         noteAnswer = NoteAnswer(memory: memory, pick: pickNote)
+        self.pictureAnswer = pictureAnswer
         turnRecorder = AssistantTurnRecorder(
             memory: publisher,
             appendTurn: { session, role, text, at, isCurrent, commitToken in
@@ -434,6 +443,7 @@ final class AppComposition {
                 decider: decider, harness: harness,
                 grants: ToolGrantsStore().load(),
                 calendar: EventKitCalendar(),
+                look: { await self.answerFromScreenshot($0, $1) },
                 island: { self.showOffScreenTurn($0) },
                 queueForHome: { text in
                     // Stop during the decision drops the turn; do not leave it waiting for Home.
@@ -444,6 +454,26 @@ final class AppComposition {
             print("AppComposition: background turn could not be decided (\(type(of: error)))")
             return nil
         }
+    }
+
+    func openPicture(at url: URL) {
+        guard let image = PictureInView.opened(url) else { return }
+        openedPicture = image
+        onPictureOpened?()
+    }
+
+    func takeOpenedPicture() -> CGImage? {
+        defer { openedPicture = nil }
+        return openedPicture
+    }
+
+    /// "Hey Piko, what does this say?" from any app: answers from the screenshot just taken.
+    func answerFromScreenshot(_ question: String, _ request: LookRequest) async -> String {
+        guard PhotoRecall.hasAccess else { return "Open Piko and ask me again, so I can see your screenshots." }
+        guard let image = await PictureInView.newestScreenshot(anyAge: request.namesScreen) else {
+            return "Take a screenshot, then ask me again."
+        }
+        return await pictureAnswer.reply(to: question, about: image).text
     }
 
     /// Home calls this once it can take a queued ask: when it appears (cold launch) and when it is
@@ -548,13 +578,22 @@ final class AppComposition {
             return
         }
         if let result = channel.readResult(), result.id != resultBefore {
-            await decideOffScreen(result)
+            let reply = await decideOffScreen(result)
             guard !Task.isCancelled else { return }
             if isOnScreen {
                 // Piko opened during the decision: a turn that needs the user lands on its card now.
                 backgroundTurnOwnsMicrophone = false
                 await handlePendingAsk()
                 return
+            }
+            // They asked out loud, so answer out loud. The microphone session keeps Piko running meanwhile.
+            if let reply, let preferences = try? PikoCompanionStore().preferences, !preferences.quietMode {
+                await withTaskCancellationHandler {
+                    await speaker.say(reply, personality: preferences.personality)
+                } onCancel: {
+                    Task { @MainActor in self.speaker.stop() }
+                }
+                guard !Task.isCancelled else { return }
             }
             if releaseMicrophone {
                 try? await Task.sleep(for: LiveActivityContent.assistantClearDelay)
