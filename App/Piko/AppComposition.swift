@@ -335,7 +335,11 @@ final class AppComposition {
     func setAlwaysListening(_ on: Bool) async throws {
         alwaysListening.set(on)
         if on {
-            do { try await resumeAlwaysListening() } catch {
+            do { try await resumeAlwaysListening() } catch PikoError.notForeground {
+                return   // Piko left the screen first. It starts when Piko opens again.
+            } catch is CancellationError {
+                return   // A newer start took over.
+            } catch {
                 alwaysListening.set(false)
                 throw error
             }
@@ -348,6 +352,10 @@ final class AppComposition {
     func resumeAlwaysListening() async throws {
         guard AlwaysListening.isOn, isOnScreen, !ProcessInfo.processInfo.isLowPowerModeEnabled else { return }
         if session.currentPhase == .idle { try await armSession() }
+        guard AlwaysListening.isOn else {   // Switched off again while the microphone was starting.
+            if session.currentPhase == .armed { await session.disarm() }
+            return
+        }
         await showLiveActivity()
     }
 
