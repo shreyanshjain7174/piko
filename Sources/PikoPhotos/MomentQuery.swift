@@ -1,0 +1,140 @@
+import Foundation
+
+/// What someone said about a photo or video they half remember.
+public struct MomentQuery: Sendable, Equatable {
+    public enum Kind: Sendable, Equatable { case any, photo, video }
+
+    /// What the picture would look like, in the words the picture model compares against.
+    public var scene: String
+    public var kind: Kind
+    public var isSelfie: Bool
+    public var wantsScreenshot: Bool
+    public var dates: DateInterval?
+
+    public init(scene: String, kind: Kind = .any, isSelfie: Bool = false,
+                wantsScreenshot: Bool = false, dates: DateInterval? = nil) {
+        self.scene = scene
+        self.kind = kind
+        self.isSelfie = isSelfie
+        self.wantsScreenshot = wantsScreenshot
+        self.dates = dates
+    }
+}
+
+extension MomentQuery {
+    private static let media = #"(?:photos?|pictures?|pics?|selfies?|videos?|clips?|images?|snaps?|screenshots?)"#
+
+    /// Nil unless the request clearly asks to find a photo or video already taken. Taking, sending
+    /// or being reminded about one belongs to other abilities.
+    public static func parse(_ request: String, now: Date = .now, calendar: Calendar = .current) -> MomentQuery? {
+        let text = opened(request)
+        guard matches(#"\b\#(media)\b"#, text) else { return nil }
+        let asks = #"^(?:can you |could you |please |i want to |i need to |help me )*(?:find|show|search|look for|get me|pull up|bring up|open|where(?:'s| is| are)|which|see|do i have|i(?:'m| am) looking for|there (?:was|is)|remember|the|that|those|my|our)\b"#
+        guard matches(asks, text) else { return nil }
+        return described(text, now: now, calendar: calendar)
+    }
+
+    /// Adds a detail to an earlier description: "no, it was at night".
+    public static func refine(_ request: String, with detail: String, now: Date = .now,
+                              calendar: Calendar = .current) -> MomentQuery {
+        let detail = replacing(#"^(?:no|nope|not (?:it|that|this|those)(?: one)?|it was|it's|it is|actually)\b[\s,.]*"#,
+                               in: opened(detail), with: "", repeating: true)
+        return described("\(opened(request)), \(detail)", now: now, calendar: calendar)
+    }
+
+    private static func described(_ text: String, now: Date, calendar: Calendar) -> MomentQuery {
+        var scene = text
+        var dates: DateInterval?
+        if let found = SpokenPeriod.find(in: text, now: now, calendar: calendar) {
+            dates = found.interval
+            scene = scene.replacingOccurrences(of: found.phrase, with: " ")
+        }
+        let video = matches(#"\b(?:videos?|clips?)\b"#, text)
+        let photo = matches(#"\b(?:photos?|pictures?|pics?|selfies?|images?|snaps?|screenshots?)\b"#, text)
+        scene = replacing(#"^(?:can you |could you |please |i want to |i need to |help me )*(?:find|show|search(?: for)?|look for|get me|pull up|bring up|open|where(?:'s| is| are)|which|see|do i have|i(?:'m| am) looking for|there (?:was|is)|remember)\b\s*(?:me\b\s*)?"#, in: scene, with: "")
+        scene = replacing(#"^(?:the|that|those|a|an|my|our|any|some|one)\b\s*"#, in: scene, with: "", repeating: true)
+        scene = replacing(#"\b(?:photos?|pictures?|pics?|videos?|clips?|images?|snaps?|screenshots?)\b\s*(?:of|where|when|with|from|in which|that|i took|we took)?\b"#, in: scene, with: " ")
+        scene = replacing(#"\s+"#, in: scene, with: " ").trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
+        return MomentQuery(scene: scene, kind: video == photo ? .any : (video ? .video : .photo),
+                           isSelfie: matches(#"\bselfies?\b"#, text),
+                           wantsScreenshot: matches(#"\bscreenshots?\b"#, text), dates: dates)
+    }
+
+    private static func opened(_ request: String) -> String {
+        replacing(#"^(?:(?:hey|hi|ok|okay)\s+)?pi[ck]o\b[\s,.!]*"#,
+                  in: request.lowercased().replacingOccurrences(of: "\u{2019}", with: "'")
+                      .trimmingCharacters(in: .whitespacesAndNewlines), with: "")
+    }
+
+    private static func matches(_ pattern: String, _ text: String) -> Bool {
+        text.range(of: pattern, options: .regularExpression) != nil
+    }
+
+    private static func replacing(_ pattern: String, in text: String, with other: String, repeating: Bool = false) -> String {
+        let next = text.replacingOccurrences(of: pattern, with: other, options: .regularExpression)
+        return repeating && next != text ? replacing(pattern, in: next, with: other, repeating: true) : next
+    }
+}
+
+/// Past periods people use for photos: "last summer", "in March 2024", "two years ago".
+enum SpokenPeriod {
+    private static let months = ["january", "february", "march", "april", "may", "june", "july", "august",
+                                 "september", "october", "november", "december"]
+    private static let counts = ["a": 1, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6]
+
+    static func find(in text: String, now: Date, calendar: Calendar) -> (phrase: String, interval: DateInterval)? {
+        func group(_ pattern: String) -> [String]? {
+            guard let regex = try? NSRegularExpression(pattern: pattern),
+                  let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) else { return nil }
+            return (0..<match.numberOfRanges).map { Range(match.range(at: $0), in: text).map { String(text[$0]) } ?? "" }
+        }
+        func span(_ unit: Calendar.Component, back: Int) -> DateInterval? {
+            calendar.date(byAdding: unit, value: -back, to: now).flatMap { calendar.dateInterval(of: unit, for: $0) }
+        }
+        let thisYear = calendar.component(.year, from: now)
+        func month(_ number: Int, year: Int) -> DateInterval? {
+            calendar.date(from: DateComponents(year: year, month: number)).flatMap { calendar.dateInterval(of: .month, for: $0) }
+        }
+
+        if let found = group(#"\b(?:from |on )?(today|yesterday|last night)\b"#),
+           let day = span(.day, back: found[1] == "today" ? 0 : 1) { return (found[0], day) }
+        if let found = group(#"\b(?:from |in |during )?(last|this) (week|month|year)\b"#) {
+            let unit: Calendar.Component = found[2] == "week" ? .weekOfYear : found[2] == "month" ? .month : .year
+            if let interval = span(unit, back: found[1] == "last" ? 1 : 0) { return (found[0], interval) }
+        }
+        if let found = group(#"\b(?:about |around )?(\d|a|one|two|three|four|five|six) (week|month|year)s? ago\b"#),
+           let count = Int(found[1]) ?? counts[found[1]] {
+            // Memory is rough: "two months ago" also covers the unit on either side.
+            let unit: Calendar.Component = found[2] == "week" ? .weekOfYear : found[2] == "month" ? .month : .year
+            let slack = unit == .year ? 0 : 1
+            if let first = span(unit, back: count + slack), let last = span(unit, back: max(0, count - slack)) {
+                return (found[0], DateInterval(start: first.start, end: last.end))
+            }
+        }
+        if let found = group(#"\b(?:from |in |during )?(?:last |this )?(\#(months.joined(separator: "|")))(?: (20\d\d))?\b"#),
+           let number = months.firstIndex(of: found[1]).map({ $0 + 1 }),
+           // "may" is usually a verb unless something marks it as the month.
+           found[1] != "may" || found[0] != "may" {
+            let year = Int(found[2]) ?? (number > calendar.component(.month, from: now) ? thisYear - 1 : thisYear)
+            if let interval = month(number, year: year) { return (found[0], interval) }
+        }
+        if let found = group(#"\b(?:from |in |during )?(last|this) (summer|winter|spring|autumn|fall)\b"#) {
+            // Northern seasons, one month wider on each side: people place seasons loosely.
+            let start = ["spring": 2, "summer": 4, "autumn": 8, "fall": 8, "winter": 11][found[2]] ?? 4
+            var year = thisYear
+            while let first = month(start, year: year),
+                  let end = calendar.date(byAdding: .month, value: 5, to: first.start) {
+                // A season that has not ended is "this" one, not "last".
+                if first.start <= now, found[1] == "this" || end <= now {
+                    return (found[0], DateInterval(start: first.start, end: end))
+                }
+                year -= 1
+            }
+        }
+        if let found = group(#"\b(?:from |in |during )(20\d\d)\b"#), let year = Int(found[1]),
+           let interval = calendar.date(from: DateComponents(year: year, month: 6)).flatMap({ calendar.dateInterval(of: .year, for: $0) }) {
+            return (found[0], interval)
+        }
+        return nil
+    }
+}
