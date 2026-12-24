@@ -256,7 +256,7 @@ public actor SQLiteStore: Memory {
         return results
     }
 
-    private func decodeCaptureResult(from stmt: OpaquePointer?) -> CaptureResult? {
+    func decodeCaptureResult(from stmt: OpaquePointer?) -> CaptureResult? {
         guard let idC = sqlite3_column_text(stmt, 0),
               let rawC = sqlite3_column_text(stmt, 1),
               let shippedC = sqlite3_column_text(stmt, 2),
@@ -547,6 +547,8 @@ extension SQLiteStore {
             guard current?.lsn == expected else {
                 throw PersonalMemoryError.factConflict(key: key, expectedLSN: expected, actualLSN: current?.lsn)
             }
+            // The note the fact came from stays in History, but must not bring the fact back.
+            if let source = current?.sourceTurn { try hideFromMeaning(turn: source) }
             _ = try appendFactMutation("memory.fact.forget")
             try personalStatement("DELETE FROM facts WHERE key = ? AND lsn = ?") { stmt in
                 try bind(key, at: 1, in: stmt)
@@ -739,7 +741,7 @@ extension SQLiteStore {
         )
     }
 
-    private func text(_ stmt: OpaquePointer, column: Int32) throws -> String {
+    func text(_ stmt: OpaquePointer, column: Int32) throws -> String {
         guard let bytes = sqlite3_column_text(stmt, column) else {
             throw SQLiteStoreError.invalidRow("missing text column \(column)")
         }
@@ -754,14 +756,14 @@ extension SQLiteStore {
         sqlite3_column_type(stmt, column) == SQLITE_NULL ? nil : try text(stmt, column: column)
     }
 
-    private func firstRow<T>(_ stmt: OpaquePointer, decode: (OpaquePointer) throws -> T) throws -> T? {
+    func firstRow<T>(_ stmt: OpaquePointer, decode: (OpaquePointer) throws -> T) throws -> T? {
         let status = sqlite3_step(stmt)
         if status == SQLITE_DONE { return nil }
         guard status == SQLITE_ROW else { throw SQLiteStoreError.stepFailed(String(cString: sqlite3_errmsg(db))) }
         return try decode(stmt)
     }
 
-    private func allRows<T>(_ stmt: OpaquePointer, decode: (OpaquePointer) throws -> T) throws -> [T] {
+    func allRows<T>(_ stmt: OpaquePointer, decode: (OpaquePointer) throws -> T) throws -> [T] {
         var rows: [T] = []
         var status = sqlite3_step(stmt)
         while status == SQLITE_ROW {
@@ -774,7 +776,7 @@ extension SQLiteStore {
         return rows
     }
 
-    private func personalStatement<T>(_ sql: String, _ body: (OpaquePointer) throws -> T) throws -> T {
+    func personalStatement<T>(_ sql: String, _ body: (OpaquePointer) throws -> T) throws -> T {
         var statement: OpaquePointer?
         guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK, let statement else {
             throw SQLiteStoreError.prepareFailed(String(cString: sqlite3_errmsg(db)))
@@ -783,13 +785,13 @@ extension SQLiteStore {
         return try body(statement)
     }
 
-    private func bind(_ value: String, at index: Int32, in stmt: OpaquePointer) throws {
+    func bind(_ value: String, at index: Int32, in stmt: OpaquePointer) throws {
         guard sqlite3_bind_text(stmt, index, value, -1, SQLITE_TRANSIENT) == SQLITE_OK else {
             throw SQLiteStoreError.stepFailed(String(cString: sqlite3_errmsg(db)))
         }
     }
 
-    private func bind(_ value: String?, at index: Int32, in stmt: OpaquePointer) throws {
+    func bind(_ value: String?, at index: Int32, in stmt: OpaquePointer) throws {
         if let value {
             try bind(value, at: index, in: stmt)
         } else if sqlite3_bind_null(stmt, index) != SQLITE_OK {
@@ -797,7 +799,7 @@ extension SQLiteStore {
         }
     }
 
-    private func bind(_ value: Int64, at index: Int32, in stmt: OpaquePointer) throws {
+    func bind(_ value: Int64, at index: Int32, in stmt: OpaquePointer) throws {
         guard sqlite3_bind_int64(stmt, index, value) == SQLITE_OK else {
             throw SQLiteStoreError.stepFailed(String(cString: sqlite3_errmsg(db)))
         }
@@ -809,7 +811,7 @@ extension SQLiteStore {
         }
     }
 
-    private func stepDone(_ stmt: OpaquePointer) throws {
+    func stepDone(_ stmt: OpaquePointer) throws {
         guard sqlite3_step(stmt) == SQLITE_DONE else {
             throw SQLiteStoreError.stepFailed(String(cString: sqlite3_errmsg(db)))
         }

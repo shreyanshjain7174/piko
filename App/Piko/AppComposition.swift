@@ -39,6 +39,7 @@ final class AppComposition {
     public let captureCoordinator: CaptureCoordinator
     public let liveActivityController: LiveActivityController
     public let memory: any Memory
+    let noteAnswer: NoteAnswer
     let publishingMemory: PublishingMemory
     let turnRecorder: AssistantTurnRecorder
     var onPublishFailure: (@MainActor (String) -> Void)?
@@ -86,18 +87,20 @@ final class AppComposition {
                                  suggestionsContainer: URL? = nil,
                                  writer: PublishingMemory.Writer? = nil,
                                  harness: ToolHarness? = nil,
+                                 pickNote: @escaping NoteAnswer.Pick = { _, _ in nil },
                                  turnAppendBeforeCommit: (@Sendable () -> Void)? = nil) throws -> AppComposition {
         let container = suggestionsContainer ?? historyPath.appendingPathExtension("suggestions")
         try FileManager.default.createDirectory(at: container, withIntermediateDirectories: true)
         return try AppComposition(historyPath: historyPath, decider: decider,
                                   suggestionsContainer: container, writer: writer, harness: harness,
-                                  turnAppendBeforeCommit: turnAppendBeforeCommit)
+                                  pickNote: pickNote, turnAppendBeforeCommit: turnAppendBeforeCommit)
     }
     #endif
 
     private init(historyPath: URL? = nil, decider: any AssistantDeciding = ModelDecider(),
                  suggestionsContainer: URL? = nil, writer: PublishingMemory.Writer? = nil,
                  harness: ToolHarness? = nil,
+                 pickNote: @escaping NoteAnswer.Pick = NoteAnswer.pickOnDevice,
                  turnAppendBeforeCommit: (@Sendable () -> Void)? = nil) throws {
         self.decider = decider
         self.testHarness = harness
@@ -129,7 +132,10 @@ final class AppComposition {
         #endif
         self.brain = brain
 
-        let sqlite = try SQLiteMemory(path: historyPath ?? Self.historyURL())
+        // Missing only in a build made without the model: notes are then found by their words.
+        let meaning = Bundle.main.url(forResource: "meaning", withExtension: nil)
+            .flatMap { try? CoreMLMeaningEncoder(directory: $0) }
+        let sqlite = try SQLiteMemory(path: historyPath ?? Self.historyURL(), encoder: meaning)
         let publisher = try PublishingMemory(
             sqlite,
             suggestionsContainer: suggestionsContainer,
@@ -139,6 +145,7 @@ final class AppComposition {
         publishingMemory = publisher
         let memory: any Memory = publisher
         self.memory = memory
+        noteAnswer = NoteAnswer(memory: memory, pick: pickNote)
         turnRecorder = AssistantTurnRecorder(
             memory: publisher,
             appendTurn: { session, role, text, at, isCurrent, commitToken in
@@ -186,6 +193,8 @@ final class AppComposition {
             }
             await publisher.republish()
         }
+        // Notes from before this version, or from a run that was cut short.
+        Task(priority: .background) { await sqlite.readNewNotes() }
         Task { [weak self] in
             guard let channel = self?.channel else { return }
             for await signal in channel.signals {
@@ -421,7 +430,8 @@ final class AppComposition {
         defer { isDecidingBackgroundTurn = false }
         do {
             return try await PikoIntentRunner.ask(
-                result.shipped, memory: memory, decider: decider, harness: harness,
+                result.shipped, memory: memory, notes: noteAnswer, asking: result.id,
+                decider: decider, harness: harness,
                 grants: ToolGrantsStore().load(),
                 calendar: EventKitCalendar(),
                 island: { self.showOffScreenTurn($0) },

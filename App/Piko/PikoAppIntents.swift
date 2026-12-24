@@ -81,7 +81,8 @@ enum PikoIntentRunner {
         return "Saved note: \(cleaned)"
     }
 
-    static func searchMemory(_ query: String, memory: any Memory) async throws -> String {
+    static func searchMemory(_ query: String, memory: any Memory,
+                             notes: NoteAnswer? = nil) async throws -> String {
         let cleaned = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleaned.isEmpty else { throw PikoIntentError.emptyInput }
 
@@ -103,6 +104,8 @@ enum PikoIntentRunner {
                 return "I don't know that yet."
             }
         }
+
+        if let said = await notes?.note(answering: cleaned) { return said.reply }
 
         let keywords = Array(RecallQuery.keywords(from: cleaned).prefix(4))
         var captures: [CaptureResult] = []
@@ -140,6 +143,8 @@ enum PikoIntentRunner {
     static func ask(
         _ request: String,
         memory: any Memory,
+        notes: NoteAnswer? = nil,
+        asking: UUID? = nil,
         decider: any AssistantDeciding,
         harness: ToolHarness,
         grants: ToolGrants = .none,
@@ -153,7 +158,8 @@ enum PikoIntentRunner {
         guard !cleaned.isEmpty else { throw PikoIntentError.emptyInput }
         island(LiveActivityContent.thinkingStatus)
         do {
-            let (reply, status) = try await respond(to: cleaned, memory: memory, decider: decider,
+            let (reply, status) = try await respond(to: cleaned, memory: memory, notes: notes, asking: asking,
+                                                    decider: decider,
                                                     harness: harness, grants: grants, calendar: calendar,
                                                     authorization: authorization, now: now)
             if LiveActivityContent.queuesForHome(status) { queueForHome(cleaned) }
@@ -168,6 +174,8 @@ enum PikoIntentRunner {
     private static func respond(
         to cleaned: String,
         memory: any Memory,
+        notes: NoteAnswer?,
+        asking: UUID?,
         decider: any AssistantDeciding,
         harness: ToolHarness,
         grants: ToolGrants,
@@ -199,10 +207,15 @@ enum PikoIntentRunner {
             }
         }
 
+        // Any question may be about something they said before, however it is worded.
+        let said = NoteAnswer.isQuestion(cleaned) ? await notes?.note(answering: cleaned, asking: asking) : nil
+        if let said, said.isSure { return (said.reply, LiveActivityContent.answerStatus) }
+
         let context = await boundedContext(for: cleaned, memory: memory)
         let tools = harness.actionDescriptors
         let decision = try await decider.decide(cleaned, context: context, tools: tools, now: now)
 
+        if case .unknown = decision.decision, let said { return (said.reply, LiveActivityContent.answerStatus) }
         switch decision.decision {
         case .answer(let reply), .ask(let reply), .unknown(let reply):
             return (reply, LiveActivityContent.islandStatus(for: decision.decision) ?? LiveActivityContent.answerStatus)
@@ -309,7 +322,7 @@ struct SearchPikoMemoryIntent: AppIntent {
     @MainActor
     func perform() async throws -> some IntentResult & ReturnsValue<String> & ProvidesDialog {
         let app = try AppComposition.shared.get()
-        let result = try await PikoIntentRunner.searchMemory(query, memory: app.memory)
+        let result = try await PikoIntentRunner.searchMemory(query, memory: app.memory, notes: app.noteAnswer)
         return .result(value: result, dialog: IntentDialog(stringLiteral: result))
     }
 }
@@ -332,6 +345,7 @@ struct AskPikoIntent: AppIntent {
         let result = try await PikoIntentRunner.ask(
             request,
             memory: app.memory,
+            notes: app.noteAnswer,
             decider: app.decider,
             harness: app.harness,
             grants: ToolGrantsStore().load(),

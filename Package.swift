@@ -35,7 +35,7 @@ let package = Package(
         .target(name: "PikoPhotos", dependencies: ["PikoKit"]),
         .target(name: "PikoUI", dependencies: ["PikoKit"], resources: [.process("Resources")]),
         .testTarget(name: "PikoKitTests", dependencies: ["PikoKit", "PikoBrain", "PikoMemory"]),
-        .testTarget(name: "PikoMemoryTests", dependencies: ["PikoMemory", "PikoKit"]),
+        .testTarget(name: "PikoMemoryTests", dependencies: ["PikoMemory", "PikoMind", "PikoKit"], resources: [.copy("Fixtures")]),
         .testTarget(name: "PikoMindTests", dependencies: ["PikoMind", "PikoMemory", "PikoKit"]),
         .testTarget(name: "PikoPhotosTests", dependencies: ["PikoPhotos", "PikoKit"]),
         .testTarget(name: "PikoUITests", dependencies: ["PikoUI", "PikoKit"], exclude: ["ContextLoopUITests.swift"]),

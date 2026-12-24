@@ -70,6 +70,49 @@ struct AssistantDecisionHomeTests {
         await model.respond(to: capture)
     }
 
+    /// The real sentence model finds the note; only the final choice is scripted.
+    @Test(.enabled(if: Bundle.main.url(forResource: "meaning", withExtension: nil) != nil,
+                   "run scripts/prepare-meaning-model.py first"))
+    func homeQuotesANoteThatSharesNoWordsWithTheQuestion() async throws {
+        let fixture = DecisionFixture([])
+        let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".sqlite")
+        defer { clean(path) }
+        let note = "Dr. Mehta said to cut down on salt."
+        let app = try AppComposition.isolatedForTests(
+            historyPath: path, decider: FixtureDecider(fixture: fixture),
+            pickNote: { _, notes in notes.first == note ? .init(position: 0, isSure: true) : nil })
+        let model = HomeViewModel(app: app)
+        for text in ["I parked on level 3.", note, "Our flight leaves at 6."] {
+            await app.memory.record(CaptureResult(raw: text, shipped: text))
+        }
+        #expect(await model.submitTypedRequest("What advice came from my physician?"))
+        guard case .answer(let answer) = model.assistant else { Issue.record("Expected a quote"); return }
+        #expect(answer.hasSuffix("you said: \(note)"))
+        #expect(await fixture.requests.isEmpty)
+    }
+
+    @Test(.enabled(if: Bundle.main.url(forResource: "meaning", withExtension: nil) != nil,
+                   "run scripts/prepare-meaning-model.py first"))
+    func anUnsureNoteOnlyReplacesNotKnowing() async throws {
+        let fixture = DecisionFixture([
+            .init(decision: .answer("Boil it for 8 minutes."), source: .model),
+            .init(decision: .unknown("I do not know."), source: .model),
+        ])
+        let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".sqlite")
+        defer { clean(path) }
+        let app = try AppComposition.isolatedForTests(
+            historyPath: path, decider: FixtureDecider(fixture: fixture),
+            pickNote: { _, _ in .init(position: 0, isSure: false) })
+        let model = HomeViewModel(app: app)
+        let note = "The cake recipe needs 3 eggs."
+        await app.memory.record(CaptureResult(raw: note, shipped: note))
+        #expect(await model.submitTypedRequest("How do I boil an egg?"))
+        #expect(model.assistant == .answer("Boil it for 8 minutes."))
+        #expect(await model.submitTypedRequest("How many eggs go in the cake?"))
+        guard case .answer(let answer) = model.assistant else { Issue.record("Expected a quote"); return }
+        #expect(answer.hasPrefix("I'm not sure") && answer.hasSuffix("you said: \(note)"))
+    }
+
     @Test func typedAnswerAskActionAndRulesCaption() async throws {
         let fixture = DecisionFixture([
             .init(decision: .answer("A gentle answer"), source: .model),

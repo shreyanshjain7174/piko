@@ -1,0 +1,268 @@
+{
+ "notes": [
+  "Dr. Mehta said to cut down on salt and walk every evening",
+  "The plumber is coming on Saturday morning to fix the kitchen tap",
+  "Riya is allergic to peanuts",
+  "I parked on level 3 near the blue pillar",
+  "The wifi password at mom's house is on the fridge",
+  "Aman wants a mechanical keyboard for his birthday",
+  "Our flight to Goa leaves at 6 in the morning",
+  "I lent my drill to Vikram next door",
+  "The landlord agreed to repaint the bedroom in March",
+  "My passport is in the top drawer of the desk",
+  "Sarah got promoted to head of design",
+  "The car needs new tyres before the monsoon",
+  "I want to learn the guitar this year",
+  "Gym membership runs out at the end of January",
+  "Papa's knee surgery went well",
+  "The electrician charged 1200 rupees",
+  "Tried the ramen place near the station, broth was too salty",
+  "Neha is moving to Berlin in April",
+  "The interview with the bank is on Tuesday at 11",
+  "I promised Kabir I would help him move his sofa",
+  "The dog has to take his tablet with food",
+  "The cake recipe needs 3 eggs and brown sugar",
+  "I finished reading Sapiens, loved the farming chapter",
+  "The rent went up by 2000",
+  "My shoe size in Nike is 10",
+  "The school play starts at 5 and Anya is the tree",
+  "I felt really anxious before the presentation today",
+  "The insurance renewal is due on the 20th",
+  "Grandma's house has a mango tree in the back",
+  "The new manager prefers short written updates",
+  "I left my umbrella in the taxi",
+  "Rohan does not eat meat",
+  "The washing machine makes a loud noise when it spins",
+  "We decided to name the project Bluebird",
+  "The bike service costs 900 and takes two days",
+  "I slept badly, maybe four hours",
+  "Priya's husband works at the airport",
+  "The good tailor is in the lane behind the temple",
+  "The milk goes off tomorrow",
+  "I owe Sameer 500 for dinner",
+  "Buy a thank you card for the nurse",
+  "The hotel has a pool on the roof",
+  "I had an idea for an app that waters plants",
+  "The dentist wants to see me again in six months",
+  "The lift is broken until Friday",
+  "Tara's baby is due in June",
+  "The spare key is with the security guard",
+  "I ran five kilometres without stopping",
+  "The printer needs black ink",
+  "My favourite coffee is the Ethiopian one from the corner shop"
+ ],
+ "questions": [
+  {
+   "question": "what did the doctor tell me",
+   "note": 0
+  },
+  {
+   "question": "who is repairing the sink",
+   "note": 1
+  },
+  {
+   "question": "what food should Riya avoid",
+   "note": 2
+  },
+  {
+   "question": "where did I leave the car",
+   "note": 3
+  },
+  {
+   "question": "how do I get online at my mother's",
+   "note": 4
+  },
+  {
+   "question": "present ideas for Aman",
+   "note": 5
+  },
+  {
+   "question": "what time is our trip to the beach",
+   "note": 6
+  },
+  {
+   "question": "who has my power tool",
+   "note": 7
+  },
+  {
+   "question": "when will the room get painted",
+   "note": 8
+  },
+  {
+   "question": "where are my travel documents",
+   "note": 9
+  },
+  {
+   "question": "who got a better job at work",
+   "note": 10
+  },
+  {
+   "question": "what does my vehicle need before the rains",
+   "note": 11
+  },
+  {
+   "question": "which instrument did I want to pick up",
+   "note": 12
+  },
+  {
+   "question": "when does my fitness subscription expire",
+   "note": 13
+  },
+  {
+   "question": "how is my father's leg",
+   "note": 14
+  },
+  {
+   "question": "how much did I pay for the wiring",
+   "note": 15
+  },
+  {
+   "question": "which restaurant was over seasoned",
+   "note": 16
+  },
+  {
+   "question": "who is leaving the country",
+   "note": 17
+  },
+  {
+   "question": "when am I meeting about the finance job",
+   "note": 18
+  },
+  {
+   "question": "what favour do I owe Kabir",
+   "note": 19
+  },
+  {
+   "question": "how do I give my pet his medicine",
+   "note": 20
+  },
+  {
+   "question": "ingredients for baking",
+   "note": 21
+  },
+  {
+   "question": "what book did I enjoy",
+   "note": 22
+  },
+  {
+   "question": "did my housing cost change",
+   "note": 23
+  },
+  {
+   "question": "what size sneakers do I wear",
+   "note": 24
+  },
+  {
+   "question": "what role does my daughter have on stage",
+   "note": 25
+  },
+  {
+   "question": "when was I nervous",
+   "note": 26
+  },
+  {
+   "question": "when do I pay for my policy",
+   "note": 27
+  },
+  {
+   "question": "where can I pick fruit",
+   "note": 28
+  },
+  {
+   "question": "how should I report to my boss",
+   "note": 29
+  },
+  {
+   "question": "what did I forget in the cab",
+   "note": 30
+  },
+  {
+   "question": "who is vegetarian",
+   "note": 31
+  },
+  {
+   "question": "which appliance is acting up",
+   "note": 32
+  },
+  {
+   "question": "what are we calling our work",
+   "note": 33
+  },
+  {
+   "question": "how much to repair my bicycle",
+   "note": 34
+  },
+  {
+   "question": "how was my night's rest",
+   "note": 35
+  },
+  {
+   "question": "who has a job with planes",
+   "note": 36
+  },
+  {
+   "question": "where can I get clothes altered",
+   "note": 37
+  },
+  {
+   "question": "what is about to expire in the fridge",
+   "note": 38
+  },
+  {
+   "question": "who do I need to pay back",
+   "note": 39
+  },
+  {
+   "question": "what should I get for the hospital staff",
+   "note": 40
+  },
+  {
+   "question": "where can I swim on holiday",
+   "note": 41
+  },
+  {
+   "question": "what was my gardening invention",
+   "note": 42
+  },
+  {
+   "question": "when is my next teeth check",
+   "note": 43
+  },
+  {
+   "question": "why do I have to take the stairs",
+   "note": 44
+  },
+  {
+   "question": "which friend is pregnant",
+   "note": 45
+  },
+  {
+   "question": "who can let me in if I'm locked out",
+   "note": 46
+  },
+  {
+   "question": "how far did I jog",
+   "note": 47
+  },
+  {
+   "question": "what office supplies are we out of",
+   "note": 48
+  },
+  {
+   "question": "what drink do I like most",
+   "note": 49
+  }
+ ],
+ "unknown": [
+  "what is Neha's phone number",
+  "who won the cricket match",
+  "what colour is my bedroom wall",
+  "when is my wedding anniversary",
+  "what is the capital of Peru",
+  "what did I say about the stock market",
+  "where did I buy my laptop",
+  "what is my blood group",
+  "who is my lawyer",
+  "what song did I like at the party"
+ ]
+}
