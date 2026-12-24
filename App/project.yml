@@ -33,7 +33,15 @@ targets:
   Piko:
     type: application
     platform: iOS
-    sources: [Piko, SharedIntents, Assets.xcassets]
+    sources:
+      - Piko
+      - SharedIntents
+      - Assets.xcassets
+      # Written by scripts/prepare-picture-model.py. Without it the app builds and says it can't look.
+      - path: ../models/picture
+        type: folder
+        buildPhase: resources
+        optional: true
     preBuildScripts:
       - name: Stage verified Whisper benchmark assets
         basedOnDependencyAnalysis: false
@@ -51,7 +59,7 @@ targets:
         SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) PIKO_APP"
     dependencies:
       - package: Piko
-        products: [PikoKit, PikoBridge, PikoAudio, PikoTranscribe, PikoBrain, PikoMemory, PikoUI]
+        products: [PikoKit, PikoBridge, PikoAudio, PikoTranscribe, PikoBrain, PikoMemory, PikoPhotos, PikoUI]
       - target: PikoKeyboard
         embed: true
       - target: PikoWidgets
@@ -66,6 +74,7 @@ targets:
         NSMicrophoneUsageDescription: "Piko turns what you say into text. Audio never leaves this phone."
         NSCalendarsFullAccessUsageDescription: "Piko checks your calendar for clashes and adds the events you ask for. You can make it ask first in Piko's settings."
         NSRemindersFullAccessUsageDescription: "Piko adds the reminders you ask for. You can make it ask first in Piko's settings."
+        NSPhotoLibraryUsageDescription: "Piko finds the photos and videos you describe. It looks at them on this iPhone. They never leave it."
         NSContactsUsageDescription: "Piko looks up the contacts you ask for, to draft a message or email. You can make it ask first in Piko's settings."
         NSAlarmKitUsageDescription: "Piko starts the timers you ask for on this iPhone. You can make it ask first in Piko's settings."
         NSAppleMusicUsageDescription: "Piko plays the songs or playlists you ask for from your library. You can make it ask first in Piko's settings."

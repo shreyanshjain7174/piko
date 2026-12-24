@@ -6,6 +6,7 @@ import Foundation
 import MediaPlayer
 import PikoBrain
 import PikoKit
+import PikoPhotos
 
 enum PikoIntentError: Error, CustomLocalizedStringResourceConvertible {
     case emptyInput
@@ -174,6 +175,11 @@ enum PikoIntentRunner {
         authorization: [ToolPermission: ToolAuthorization],
         now: Date
     ) async throws -> (String, AssistantIslandStatus) {
+        // A photo has to be seen, so Home looks for it once Piko is open.
+        if MomentQuery.parse(cleaned) != nil {
+            return ("Open Piko and I'll show you.", LiveActivityContent.finishStatus)
+        }
+
         if let intent = PersonalIntent.parse(cleaned) {
             switch intent {
             case .ask(let key, let subject):

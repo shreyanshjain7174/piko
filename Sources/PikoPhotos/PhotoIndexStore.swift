@@ -102,6 +102,15 @@ public actor PhotoIndexStore {
         return found
     }
 
+    /// Photos that had no picture on this device when they were last tried.
+    public func withoutPicture() throws -> Set<String> {
+        var found: Set<String> = []
+        try Self.query(connection, "SELECT id FROM asset WHERE id NOT IN (SELECT asset FROM frame)") { row in
+            found.insert(Self.text(row, 0))
+        }
+        return found
+    }
+
     /// The closest moments to `vector`, one entry per photo or video, best first.
     public func nearest(to vector: [Float], matching query: MomentQuery, excluding: Set<String> = [],
                         limit: Int) throws -> [Match] {

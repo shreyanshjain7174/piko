@@ -3,6 +3,7 @@ import Combine
 import SwiftUI
 import UIKit
 import PikoKit
+import PikoPhotos
 import PikoBrain
 import PikoUI
 
@@ -123,6 +124,10 @@ final class HomeViewModel: ObservableObject {
         }
     }
     private var clarification: Clarification?
+    /// The photo search on screen, which the next words may add to.
+    private var shownMoments: MomentAnswer?
+    /// Set by "Tell me more": the next words are about that photo, whatever they are.
+    private var isRefiningMoments = false
     private var actionRequest: String?
     /// What `holdForHome` queues: the original request of a clarified turn. Set with `actionRequest`.
     private var actionHomeRequest: String?
@@ -157,7 +162,7 @@ final class HomeViewModel: ObservableObject {
         switch state {
         case nil: nil
         case .thinking: LiveActivityContent.thinkingStatus
-        case .answer, .personalAnswer: LiveActivityContent.answerStatus
+        case .answer, .personalAnswer, .moments: LiveActivityContent.answerStatus
         case .clarifying, .contextProposals: LiveActivityContent.confirmStatus
         case .proposed(let plan, _, let canConfirm):
             canConfirm ? LiveActivityContent.confirmStatus(for: plan) : LiveActivityContent.confirmStatus
@@ -1125,6 +1130,20 @@ final class HomeViewModel: ObservableObject {
             return
         }
         assistant = .thinking
+        if let (query, request, turnedDown) = momentSearch(in: result.shipped) {
+            clarification = nil
+            let answer = await app.photos.find(query, request: request, turnedDown: turnedDown)
+            guard isCurrent(requestID, session: session) else { return }
+            shownMoments = answer
+            assistant = .moments(answer)
+            recordExchange(user: result.shipped, reply: answer.line, requestID: requestID, session: session)
+            await recordTurn(.answer(answer.line), captureID: result.id, requestID: requestID, session: session)
+            guard isCurrent(requestID, session: session) else { return }
+            await speak(answer.line)
+            guard isCurrent(requestID, session: session) else { return }
+            await listen(followUp: true, requestID: requestID)
+            return
+        }
         if let intent = PersonalIntent.parse(result.shipped) {
             clarification = nil
             engineCaption = nil
@@ -1326,6 +1345,24 @@ final class HomeViewModel: ObservableObject {
             showIsland(LiveActivityContent.failureStatus)
             await finishTurn(requestID: requestID)
         }
+    }
+
+    /// A new photo request, or more about the one on screen. Nil for everything else.
+    private func momentSearch(in text: String) -> (query: MomentQuery, request: String, turnedDown: Set<String>)? {
+        let shown = shownMoments
+        let isRefining = isRefiningMoments
+        shownMoments = nil
+        isRefiningMoments = false
+        if let query = MomentQuery.parse(text) { return (query, text, []) }
+        guard let shown, isRefining || MomentQuery.isCorrection(text) else { return nil }
+        return (MomentQuery.refine(shown.request, with: text), "\(shown.request), \(text)",
+                shown.turnedDown.union(shown.matches.map(\.record.id).prefix(1)))
+    }
+
+    /// "Not it? Tell me more": listens for a detail to add.
+    func tellMoreAboutMoment() async {
+        isRefiningMoments = shownMoments != nil
+        await talk()
     }
 
     private func respondToPersonal(_ intent: PersonalIntent, capture: CaptureResult, requestID: UUID) async {
@@ -1959,7 +1996,7 @@ final class HomeViewModel: ObservableObject {
         }
         if let assistant {
             switch assistant {
-            case .answer, .personalAnswer, .done:
+            case .answer, .personalAnswer, .moments, .done:
                 recordAttention(engaged ? .engaged : .dismissed, for: .completion)
             default: break
             }
@@ -2073,12 +2110,13 @@ enum AssistantState: Equatable {
     case answer(String)
     case clarifying(String)
     case personalAnswer(String, source: String?)
+    case moments(MomentAnswer)
     case done([ToolOutcome])
 
     var showsEngineCaption: Bool {
         switch self {
         case .contextProposals, .proposed, .answer, .clarifying, .personalAnswer, .done: true
-        case .thinking: false
+        case .thinking, .moments: false
         }
     }
 }
@@ -2404,6 +2442,8 @@ struct ArmView: View {
                     }
                     Button("Thanks, Piko") { model.dismissAssistant(engaged: true) }
                         .buttonStyle(.pikoQuiet)
+                case .moments(let answer):
+                    MomentCard(answer: answer) { Task { await model.tellMoreAboutMoment() } }
                 case .done(let outcomes):
                     VStack(alignment: .leading, spacing: 10) {
                         ForEach(outcomes, id: \.call.id) { outcome in

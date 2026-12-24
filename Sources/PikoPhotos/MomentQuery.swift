@@ -42,6 +42,11 @@ extension MomentQuery {
         return described("\(opened(request)), \(detail)", now: now, calendar: calendar)
     }
 
+    /// "No, she was wearing red": about the photo just shown, not a new request.
+    public static func isCorrection(_ text: String) -> Bool {
+        matches(#"^(?:no|nope|not (?:it|that|this|those)|it was|it's in|he was|she was|they were|we were|i was)\b"#, opened(text))
+    }
+
     private static func described(_ text: String, now: Date, calendar: Calendar) -> MomentQuery {
         var scene = text
         var dates: DateInterval?

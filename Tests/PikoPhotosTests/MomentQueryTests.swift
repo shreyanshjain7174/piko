@@ -63,6 +63,13 @@ struct MomentQueryTests {
         #expect(parse("find the photo where it may rain")?.dates == nil)
     }
 
+    @Test func tellsACorrectionFromANewRequest() {
+        #expect(MomentQuery.isCorrection("No, she was wearing red"))
+        #expect(MomentQuery.isCorrection("not that one"))
+        #expect(!MomentQuery.isCorrection("note that I parked on level 3"))
+        #expect(!MomentQuery.isCorrection("what's the weather"))
+    }
+
     @Test func addsDetailToAnEarlierDescription() {
         let query = MomentQuery.refine("find the beach photo", with: "no, it was at night last year",
                                        now: now, calendar: calendar)

@@ -111,7 +111,7 @@ struct PhotoIndexTests {
             let store = try PhotoIndexStore(url: file, encoderName: "colour")
             try await PhotoIndexer(source: library(), encoder: ColourEncoder(), store: store).run()
         }
-        #expect(try await PhotoIndexStore(url: file, encoderName: "colour").indexed().count == 5)
+        #expect(try await PhotoIndexStore(url: file, encoderName: "colour").indexed().count == 6)
         #expect(try await PhotoIndexStore(url: file, encoderName: "other").indexed().isEmpty)
     }
 }

@@ -54,7 +54,8 @@ private struct PikoRootContent: View {
         .environment(\.pikoTint, model.tint)
         .task(id: scenePhase) {
             model.setCompanionActive(scenePhase == .active && selection == .home)
-            guard scenePhase == .active else { return }
+            guard scenePhase == .active else { app.photos.pause(); return }
+            app.photos.catchUp()
             model.prewarmDecisionModel()
             await model.observe()
         }

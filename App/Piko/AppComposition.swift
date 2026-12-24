@@ -46,6 +46,7 @@ final class AppComposition {
     let organizer: any Organizer = ModelOrganizer()
     let reminders = ReminderWriter()
     let dumpLog = DumpLog()
+    let photos = PhotoRecall()
     let planner: any Planner = ModelPlanner()
     let decider: any AssistantDeciding
     private let testHarness: ToolHarness?

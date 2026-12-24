@@ -14,7 +14,7 @@ public actor PhotoIndexer {
     public struct Progress: Sendable, Equatable {
         public var done: Int
         public var total: Int
-        /// Kept out of the index because no picture was on this device or it could not be read.
+        /// No picture was on this device, or it could not be read. Tried again on later runs.
         public var skipped: Int
     }
 
@@ -42,20 +42,26 @@ public actor PhotoIndexer {
         var state = Progress(done: records.count - missing.count, total: records.count, skipped: 0)
         await progress(state)
         for record in missing {
-            try Task.checkCancellation()
-            var frames: [(second: Double, vector: [Float])] = []
-            for picture in await source.pictures(for: record) {
-                if let vector = try? await encoder.vector(for: picture.image) {
-                    frames.append((picture.second, vector))
-                }
-            }
-            if frames.isEmpty {
-                state.skipped += 1
-            } else {
-                try await store.save(record, frames: frames)
-            }
+            if try await !index(record) { state.skipped += 1 }
             state.done += 1
             await progress(state)
         }
+        // iCloud may have brought these onto the device since. Not progress anyone is waiting for.
+        let tried = Set(missing.map(\.id))
+        let empty = try await store.withoutPicture().subtracting(tried)
+        for record in records where empty.contains(record.id) { _ = try await index(record) }
+    }
+
+    /// False when there was no picture to look at.
+    private func index(_ record: PhotoRecord) async throws -> Bool {
+        try Task.checkCancellation()
+        var frames: [(second: Double, vector: [Float])] = []
+        for picture in await source.pictures(for: record) {
+            if let vector = try? await encoder.vector(for: picture.image) {
+                frames.append((picture.second, vector))
+            }
+        }
+        try await store.save(record, frames: frames)
+        return !frames.isEmpty
     }
 }

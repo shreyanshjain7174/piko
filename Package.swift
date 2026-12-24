@@ -69,6 +69,8 @@ let package = Package(
                 "FiledView.swift",
                 "LopLab.swift",
                 "CompanionFace.swift",
+                "PhotoRecall.swift",
+                "MomentCard.swift",
                 "Info.plist",
                 "Piko.entitlements",
             ]
