@@ -50,7 +50,7 @@ struct PikoLiveActivityWidget: Widget {
                     .padding(.leading, 8)
                 }
             } compactLeading: {
-                IslandPiko(state: state, tint: tint)
+                IslandPiko(state: state, tint: tint, framing: .tiny)
                     .frame(width: 26, height: 26)
                     .accessibilityLabel("Piko, \(state.spokenStatus)")
             } compactTrailing: {
@@ -64,7 +64,7 @@ struct PikoLiveActivityWidget: Widget {
                     TurnDot(kind: assistant.kind, skin: skin)
                         .accessibilityLabel("Piko, \(state.spokenStatus)")
                 } else {
-                    IslandPiko(state: state, tint: tint)
+                    IslandPiko(state: state, tint: tint, framing: .tiny)
                         .frame(width: 22, height: 22)
                         .accessibilityLabel("Piko, \(state.spokenStatus)")
                 }
@@ -80,13 +80,14 @@ struct PikoLiveActivityWidget: Widget {
 private struct IslandPiko: View {
     let state: PikoAttributes.ContentState
     let tint: PikoTint
+    var framing = PikoFace.Framing.head
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let mood = PikoMood.island(phase: state.phase, assistant: state.assistant?.kind,
                                    beat: state.beat, reduceMotion: reduceMotion)
         ZStack {
-            PikoFace(mood: mood, tint: tint)
+            PikoFace(mood: mood, tint: tint, framing: framing)
                 .id(mood)
                 .transition(.opacity)
         }

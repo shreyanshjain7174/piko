@@ -122,10 +122,12 @@ The nonthrowing compatibility operations retain best-effort behavior and print s
 
 ### Quiet-sidekick companion
 
-Piko is one minimal face, `PikoUI/PikoFace.swift`: a round head and two oval eyes joined by a
-smile curve, drawn in a plain `Canvas` with no image assets. The user picks its colour in
-Settings › Piko colour (`PikoTint`, white by default). It is saved in the shared state beside the
-skin, and a new Live Activity takes it as an attribute. Mood changes only the expression.
+Piko is a small penguin, `PikoUI/PikoFace.swift`: one still picture per mood, modelled and rendered
+in Blender by `scripts/render-piko.py`, then put in the asset catalog by `scripts/import-piko.py`.
+Each picture comes in three sizes, because a Live Activity must not carry pictures larger than its
+space. The user picks the coat colour in Settings › Piko colour (`PikoTint`; the default, stored as
+`white`, is cloud blue). It is saved in the shared state beside the skin, and a new Live Activity
+takes it as an attribute. Mood changes only the pose.
 `PikoKit/PikoMood.swift` maps the real state to a mood: the Island and Lock Screen from the
 session phase, assistant turn and beat; Home from listening, thinking, speaking and done.
 On Home, a `TimelineView` breathes and blinks the face; it pauses when Home is off screen or
