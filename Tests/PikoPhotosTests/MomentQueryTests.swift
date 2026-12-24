@@ -70,8 +70,28 @@ struct MomentQueryTests {
         #expect(!MomentQuery.isCorrection("what's the weather"))
     }
 
-    @Test func addsDetailToAnEarlierDescription() {
-        let query = MomentQuery.refine("find the beach photo", with: "no, it was at night last year",
+    @Test(arguments: [
+        ("find the dinner photo with Riya", "dinner someone", ["Riya"]),
+        ("show me the video of the beach with Riya and Arjun at night", "the beach with someone and someone at night", ["Riya", "Arjun"]),
+        ("find the photo of the tree with Christmas lights", "the tree with christmas lights", []),
+        ("find the photo of the red bike", "the red bike", []),
+    ])
+    func hearsNames(_ request: String, _ scene: String, _ people: [String]) {
+        #expect(parse(request)?.people == people)
+        #expect(parse(request)?.scene == scene)
+    }
+
+    @Test func knowsAKnownNameInLowerCaseAndTheOwner() throws {
+        let query = try #require(parse("find riya's birthday photo")).naming(["Riya"])
+        #expect(query.people == ["Riya"])
+        #expect(query.scene == "someone's birthday")
+        #expect(parse("find the photo of me under a tree")?.showsOwner == true)
+        #expect(parse("show me the beach photo")?.showsOwner == false)
+        #expect(MomentQuery.refine(query, with: "no, with Arjun").people == ["Arjun"])
+    }
+
+    @Test func addsDetailToAnEarlierDescription() throws {
+        let query = MomentQuery.refine(try #require(parse("find the beach photo")), with: "no, it was at night last year",
                                        now: now, calendar: calendar)
         #expect(query.scene == "at night")
         #expect(query.earlier == "beach")

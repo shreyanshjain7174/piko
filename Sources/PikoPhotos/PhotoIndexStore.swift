@@ -111,8 +111,15 @@ public actor PhotoIndexStore {
         return found
     }
 
+    public func selfies() throws -> Set<String> {
+        var found: Set<String> = []
+        try Self.query(connection, "SELECT id FROM asset WHERE selfie = 1") { found.insert(Self.text($0, 0)) }
+        return found
+    }
+
     /// The closest moments to `vector`, one entry per photo or video, best first.
-    public func nearest(to vector: [Float], matching query: MomentQuery, excluding: Set<String> = [],
+    public func nearest(to vector: [Float], matching query: MomentQuery, among: Set<String>? = nil,
+                        excluding: Set<String> = [],
                         limit: Int) throws -> [Match] {
         var clauses = [query.wantsScreenshot ? "screenshot = 1" : "screenshot = 0"]
         var values: [Value] = []
@@ -129,7 +136,7 @@ public actor PhotoIndexStore {
             FROM asset a JOIN frame f ON f.asset = a.id WHERE \(clauses.joined(separator: " AND "))
             """, values) { row in
             let id = Self.text(row, 0)
-            guard !excluding.contains(id), Self.unpack(row, 7, into: &frame) else { return }
+            guard !excluding.contains(id), among?.contains(id) != false, Self.unpack(row, 7, into: &frame) else { return }
             let closeness = vDSP.dot(vector, frame)
             guard closeness > best[id]?.closeness ?? -.infinity else { return }
             best[id] = Match(

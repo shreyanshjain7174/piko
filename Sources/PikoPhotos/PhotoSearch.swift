@@ -29,7 +29,7 @@ public struct PhotoSearch: Sendable {
         self.store = store
     }
 
-    public func find(_ query: MomentQuery, excluding: Set<String> = [], limit: Int = 12) async throws -> Result {
+    public func find(_ query: MomentQuery, among: Set<String>? = nil, excluding: Set<String> = [], limit: Int = 12) async throws -> Result {
         var vector = try await encoder.vector(for: Self.caption(query.scene))
         if let earlier = query.earlier, !earlier.isEmpty {
             let before = try await encoder.vector(for: Self.caption(earlier))
@@ -37,7 +37,7 @@ public struct PhotoSearch: Sendable {
             let length = vector.reduce(0) { $0 + $1 * $1 }.squareRoot()
             vector = vector.map { $0 / max(length, .leastNormalMagnitude) }
         }
-        let ranked = try await store.nearest(to: vector, matching: query, excluding: excluding, limit: limit * 5)
+        let ranked = try await store.nearest(to: vector, matching: query, among: among, excluding: excluding, limit: limit * 5)
         var kept: [PhotoIndexStore.Match] = []
         for match in ranked where kept.count < limit {
             let repeats = kept.contains { other in

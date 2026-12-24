@@ -11,8 +11,8 @@ import AppKit
 /// The user's own photo library, read only. Every request forbids the network, so a photo that
 /// lives only in iCloud is indexed from the small copy on this device or not at all.
 public struct PhotoKitSource: PhotoSource {
-    /// A little above the model's input, so scaling down stays sharp.
-    private static let side: CGFloat = 384
+    /// Three times the picture model's input, so faces in a group photo are still clear enough to tell apart.
+    private static let side: CGFloat = 768
     private static let framesPerVideo = 6
 
     public init() {}

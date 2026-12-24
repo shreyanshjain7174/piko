@@ -71,6 +71,7 @@ let package = Package(
                 "CompanionFace.swift",
                 "PhotoRecall.swift",
                 "MomentCard.swift",
+                "PhotoPeopleView.swift",
                 "Info.plist",
                 "Piko.entitlements",
             ]

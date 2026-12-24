@@ -47,7 +47,7 @@ private struct PikoRootContent: View {
                 NavigationStack { HistoryView(app: app) }
             }
             Tab("Settings", systemImage: "slider.horizontal.3", value: .settings) {
-                SettingsView(model: model, memory: app.memory)
+                SettingsView(model: model, memory: app.memory, photos: app.photos)
             }
         }
         .pikoThemed(model.skin)
@@ -88,6 +88,7 @@ private struct PikoRootContent: View {
 private struct SettingsView: View {
     @ObservedObject var model: HomeViewModel
     let memory: any Memory
+    let photos: PhotoRecall
     @State private var showSetup = false
     @State private var showResetLearning = false
     @Environment(\.pikoTheme) private var theme
@@ -102,6 +103,11 @@ private struct SettingsView: View {
                         PersonalMemoryView(memory: memory)
                     } label: {
                         Label("What Piko knows", systemImage: "brain.head.profile")
+                    }
+                    NavigationLink {
+                        PhotoPeopleView(photos: photos)
+                    } label: {
+                        Label("People in your photos", systemImage: "person.2")
                     }
                 } header: {
                     Text("Personal memory")

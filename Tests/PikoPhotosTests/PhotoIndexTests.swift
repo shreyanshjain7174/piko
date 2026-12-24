@@ -109,7 +109,7 @@ struct PhotoIndexTests {
     @Test func aCorrectionOutweighsWhatWasSaidBefore() async throws {
         let store = try PhotoIndexStore(url: file, encoderName: "colour")
         try await PhotoIndexer(source: library(), encoder: ColourEncoder(), store: store).run()
-        let query = MomentQuery.refine("find the red photo", with: "no, it was blue")
+        let query = MomentQuery.refine(MomentQuery(scene: "red", kind: .photo), with: "no, it was blue")
         let found = try await PhotoSearch(encoder: ColourEncoder(), store: store).find(query, excluding: ["red"])
         #expect(found.matches.first?.record.id == "blue-selfie")
     }

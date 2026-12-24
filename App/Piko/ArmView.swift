@@ -1130,9 +1130,9 @@ final class HomeViewModel: ObservableObject {
             return
         }
         assistant = .thinking
-        if let (query, request, turnedDown) = momentSearch(in: result.shipped) {
+        if let (query, turnedDown) = momentSearch(in: result.shipped) {
             clarification = nil
-            let answer = await app.photos.find(query, request: request, turnedDown: turnedDown)
+            let answer = await app.photos.find(query, turnedDown: turnedDown)
             guard isCurrent(requestID, session: session) else { return }
             shownMoments = answer
             assistant = .moments(answer)
@@ -1348,15 +1348,25 @@ final class HomeViewModel: ObservableObject {
     }
 
     /// A new photo request, or more about the one on screen. Nil for everything else.
-    private func momentSearch(in text: String) -> (query: MomentQuery, request: String, turnedDown: Set<String>)? {
+    private func momentSearch(in text: String) -> (query: MomentQuery, turnedDown: Set<String>)? {
         let shown = shownMoments
         let isRefining = isRefiningMoments
         shownMoments = nil
         isRefiningMoments = false
-        if let query = MomentQuery.parse(text) { return (query, text, []) }
+        if let query = MomentQuery.parse(text) { return (query, []) }
         guard let shown, isRefining || MomentQuery.isCorrection(text) else { return nil }
-        return (MomentQuery.refine(shown.request, with: text), "\(shown.request), \(text)",
+        return (MomentQuery.refine(shown.query, with: text),
                 shown.turnedDown.union(shown.matches.map(\.record.id).prefix(1)))
+    }
+
+    /// The face that goes with the name they said. Remembers it and looks again.
+    func rememberFace(_ face: SeenFace) async {
+        guard let asked = shownMoments, case .moments = assistant else { return }
+        let answer = await app.photos.remember(face, for: asked)
+        // Something else may have been asked meanwhile.
+        guard shownMoments == asked, case .moments = assistant else { return }
+        shownMoments = answer
+        assistant = .moments(answer)
     }
 
     /// "Not it? Tell me more": listens for a detail to add.
@@ -2443,7 +2453,9 @@ struct ArmView: View {
                     Button("Thanks, Piko") { model.dismissAssistant(engaged: true) }
                         .buttonStyle(.pikoQuiet)
                 case .moments(let answer):
-                    MomentCard(answer: answer) { Task { await model.tellMoreAboutMoment() } }
+                    MomentCard(answer: answer, onFace: { face in Task { await model.rememberFace(face) } }) {
+                        Task { await model.tellMoreAboutMoment() }
+                    }
                 case .done(let outcomes):
                     VStack(alignment: .leading, spacing: 10) {
                         ForEach(outcomes, id: \.call.id) { outcome in

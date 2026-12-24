@@ -7,6 +7,7 @@ import SwiftUI
 /// One big photo, the runners-up in a strip, and a way to say more.
 struct MomentCard: View {
     let answer: MomentAnswer
+    let onFace: (SeenFace) -> Void
     let onTellMore: () -> Void
     @State private var chosen: String?
     @State private var isOpen = false
@@ -60,6 +61,9 @@ struct MomentCard: View {
                     }
                     .scrollIndicators(.hidden)
                 }
+                if let stranger = answer.stranger {
+                    FacePicker(stranger: stranger, onFace: onFace)
+                }
                 Button("Not it? Tell me more", action: onTellMore)
                     .buttonStyle(.pikoQuiet)
                     .accessibilityIdentifier("moment.more")
@@ -70,6 +74,62 @@ struct MomentCard: View {
     private static func label(_ record: PhotoRecord) -> String {
         let when = record.created?.formatted(date: .long, time: .omitted) ?? "unknown date"
         return "\(record.isVideo ? "Video" : "Photo"), \(when)"
+    }
+}
+
+/// "Which one is Riya?" with the faces Piko sees most and has no name for.
+private struct FacePicker: View {
+    let stranger: MomentAnswer.Stranger
+    let onFace: (SeenFace) -> Void
+    @Environment(\.pikoTheme) private var theme
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Which one is \(stranger.name)?")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(theme.ink)
+            ScrollView(.horizontal) {
+                HStack(spacing: 10) {
+                    ForEach(Array(stranger.faces.enumerated()), id: \.offset) { index, face in
+                        Button { onFace(face) } label: { FacePicture(face: face) }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Person \(index + 1)")
+                            .accessibilityHint("Remembers this person as \(stranger.name)")
+                    }
+                }
+            }
+            .scrollIndicators(.hidden)
+        }
+        .accessibilityIdentifier("moment.faces")
+    }
+}
+
+private struct FacePicture: View {
+    let face: SeenFace
+    @State private var image: CGImage?
+    @Environment(\.pikoTheme) private var theme
+
+    var body: some View {
+        Circle()
+            .fill(theme.ground)
+            .overlay {
+                if let image {
+                    Image(decorative: image, scale: 1).resizable().aspectRatio(contentMode: .fill)
+                }
+            }
+            .clipShape(Circle())
+            .frame(width: 64, height: 64)
+            .contentShape(Circle())
+            .task(id: face.photo) {
+                guard let asset = PHAsset.fetchAssets(withLocalIdentifiers: [face.photo], options: nil).firstObject,
+                      let photo = await PhotoKitSource.thumbnail(of: asset, side: 768) else { return }
+                let size = CGSize(width: photo.width, height: photo.height)
+                // A square around the face with some room, so hair and chin stay in.
+                let side = max(face.bounds.width * size.width, face.bounds.height * size.height) * 1.5
+                image = photo.cropping(to: CGRect(x: face.bounds.midX * size.width - side / 2,
+                                                  y: face.bounds.midY * size.height - side / 2,
+                                                  width: side, height: side))
+            }
     }
 }
 
