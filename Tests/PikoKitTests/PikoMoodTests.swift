@@ -85,10 +85,10 @@ struct PikoMoodTests {
         #expect(PikoFaceRhythm.breathScale(at: 1e12) >= 0.98)
     }
 
-    @Test("Tints have plain names and white comes first")
+    @Test("Tints have plain names and cloud blue comes first")
     func tintNames() {
         #expect(PikoTint.allCases == [.white, .babyPink, .butterYellow, .coolIndigo])
-        #expect(PikoTint.allCases.map(\.displayName) == ["White", "Baby pink", "Butter yellow", "Cool indigo"])
+        #expect(PikoTint.allCases.map(\.displayName) == ["Cloud blue", "Baby pink", "Butter yellow", "Cool indigo"])
     }
 
     @Test("Shared state keeps the tint, and older state reads as white")

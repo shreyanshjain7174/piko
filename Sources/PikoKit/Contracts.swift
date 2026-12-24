@@ -238,7 +238,7 @@ public enum PikoTint: String, Codable, Sendable, CaseIterable, Hashable {
 
     public var displayName: String {
         switch self {
-        case .white:        "White"
+        case .white:        "Cloud blue"
         case .babyPink:     "Baby pink"
         case .butterYellow: "Butter yellow"
         case .coolIndigo:   "Cool indigo"

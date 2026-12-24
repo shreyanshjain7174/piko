@@ -176,7 +176,7 @@ private struct SettingsView: View {
                 } header: {
                     Text("Piko colour")
                 } footer: {
-                    Text("The colour of Piko’s face on Home, in the Dynamic Island and on the Lock Screen. A Live Activity already showing keeps its colour until the next one starts.")
+                    Text("The colour of Piko’s coat on Home, in the Dynamic Island and on the Lock Screen. A Live Activity already showing keeps its colour until the next one starts.")
                 }
 
                 Section {
@@ -308,7 +308,7 @@ private struct SkinPicker: View {
     }
 }
 
-/// Piko's face colour: four round swatches with their names. White is the default.
+/// Piko's coat colour: four round swatches with their names. Cloud blue is the default.
 private struct TintPicker: View {
     let selection: PikoTint
     let onSelect: (PikoTint) -> Void
