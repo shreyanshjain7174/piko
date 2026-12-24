@@ -79,6 +79,7 @@ final class HomeViewModel: ObservableObject {
     @Published private(set) var isExecutingTools = false
     @Published private(set) var isCelebrating = false
     @Published private(set) var spokenRepliesEnabled = true
+    /// Which engine decided, for tests and debugging. Never shown: how Piko works stays out of the way.
     @Published private(set) var engineCaption: String?
     private var companionStore: PikoCompanionStore?
     private var hasOfferedGreeting = false
@@ -2245,13 +2246,6 @@ enum AssistantState: Equatable {
     case moments(MomentAnswer)
     case picture(LookedAtPicture)
     case done([ToolOutcome])
-
-    var showsEngineCaption: Bool {
-        switch self {
-        case .contextProposals, .proposed, .answer, .clarifying, .personalAnswer, .done: true
-        case .thinking, .moments, .picture: false
-        }
-    }
 }
 
 /// The work leads; a small Piko stays nearby without taking over the screen.
@@ -2615,12 +2609,6 @@ struct ArmView: View {
                     .font(.body)
                     Button("All good") { model.dismissAssistant(engaged: true) }
                         .buttonStyle(.pikoQuiet)
-                }
-                if state.showsEngineCaption, let caption = model.engineCaption {
-                    Text(caption)
-                        .font(.caption)
-                        .foregroundStyle(theme.ink2)
-                        .accessibilityIdentifier("assistant.engine")
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
