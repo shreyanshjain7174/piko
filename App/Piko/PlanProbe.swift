@@ -186,6 +186,8 @@ enum PlanProbe {
 
     /// Times photo search over the real library. Prints counts, scores and memory, never what a photo shows.
     private static func checkPhotos(_ requests: [String], app: AppComposition) async {
+        UIApplication.shared.isIdleTimerDisabled = true
+        defer { UIApplication.shared.isIdleTimerDisabled = false }
         func report(_ message: String) {
             FileHandle.standardOutput.write(Data((message + "\n").utf8))
         }
