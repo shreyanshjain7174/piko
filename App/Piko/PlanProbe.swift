@@ -15,6 +15,16 @@ import UIKit
 @MainActor
 enum PlanProbe {
     static func run(_ requests: String, app: AppComposition) async {
+        UIApplication.shared.isIdleTimerDisabled = true
+        defer { UIApplication.shared.isIdleTimerDisabled = false }
+        // Tells "someone left the app" from "the app is stuck" when a run ends early.
+        let leaving = [UIApplication.willResignActiveNotification, UIApplication.didEnterBackgroundNotification,
+                       UIApplication.willTerminateNotification].map { name in
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: nil) { note in
+                FileHandle.standardOutput.write(Data("PIKO_LEFT \(note.name.rawValue)\n".utf8))
+            }
+        }
+        defer { leaving.forEach(NotificationCenter.default.removeObserver) }
         if requests == "__piko_companion_device_check__" {
             await checkCompanion(app: app)
             return
@@ -61,6 +71,7 @@ enum PlanProbe {
             .sorted { $0.lastPathComponent < $1.lastPathComponent }
         let listener = SpeechWakeListener(locale: Locale(identifier: "en-IN"))
         for clip in clips {
+            report("PIKO_WAKE_START \(clip.lastPathComponent) state=\(UIApplication.shared.applicationState.rawValue)")
             let clock = ContinuousClock(), start = clock.now
             let (stream, output) = AsyncStream<AVAudioPCMBuffer>.makeStream()
             let feed = SpeechFixtureBenchmark.feed(fixture: clip, to: output, started: start)
@@ -98,18 +109,8 @@ enum PlanProbe {
         func report(_ message: String) {
             FileHandle.standardOutput.write(Data((message + "\n").utf8))
         }
-        UIApplication.shared.isIdleTimerDisabled = true
-        defer { UIApplication.shared.isIdleTimerDisabled = false }
         let clock = ContinuousClock()
         func ms(since start: ContinuousClock.Instant) -> Int { Int((clock.now - start) / .milliseconds(1)) }
-        // Tells "someone left the app" from "the app is stuck" when a run ends early.
-        let leaving = [UIApplication.willResignActiveNotification, UIApplication.didEnterBackgroundNotification,
-                       UIApplication.willTerminateNotification].map { name in
-            NotificationCenter.default.addObserver(forName: name, object: nil, queue: nil) { note in
-                FileHandle.standardOutput.write(Data("PIKO_MIND_LEFT \(note.name.rawValue)\n".utf8))
-            }
-        }
-        defer { leaving.forEach(NotificationCenter.default.removeObserver) }
         report("PIKO_MIND_START model=\(SystemLanguageModel.default.availability) mb=\(megabytes())")
 
         let path = FileManager.default.temporaryDirectory.appendingPathComponent("probe-\(UUID().uuidString).sqlite")
@@ -186,8 +187,6 @@ enum PlanProbe {
 
     /// Times photo search over the real library. Prints counts, scores and memory, never what a photo shows.
     private static func checkPhotos(_ requests: [String], app: AppComposition) async {
-        UIApplication.shared.isIdleTimerDisabled = true
-        defer { UIApplication.shared.isIdleTimerDisabled = false }
         func report(_ message: String) {
             FileHandle.standardOutput.write(Data((message + "\n").utf8))
         }
