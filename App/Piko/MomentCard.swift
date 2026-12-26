@@ -26,7 +26,11 @@ struct MomentStage: View {
             }
             .ignoresSafeArea(edges: .top)
         } else {
-            line.multilineTextAlignment(.center).padding(24)
+            VStack(spacing: 20) {
+                line.multilineTextAlignment(.center)
+                if answer.line == PhotoRecall.noAccess { PhotoSettingsButton() }
+            }
+            .padding(24)
         }
     }
 
@@ -103,6 +107,19 @@ struct MomentStage: View {
     private static func label(_ record: PhotoRecord) -> String {
         let when = record.created?.formatted(date: .long, time: .omitted) ?? "unknown date"
         return "\(record.isVideo ? "Video" : "Photo"), \(when)"
+    }
+}
+
+/// iOS asks about photos only once. After that, Piko's page in Settings is the only way to allow it.
+struct PhotoSettingsButton: View {
+    @Environment(\.openURL) private var openURL
+
+    var body: some View {
+        Button("Open Settings") {
+            if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
+        }
+        .buttonStyle(.piko)
+        .accessibilityIdentifier("photos.settings")
     }
 }
 

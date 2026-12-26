@@ -48,7 +48,7 @@ final class PhotoRecall: ObservableObject {
         [.authorized, .limited].contains(PHPhotoLibrary.authorizationStatus(for: .readWrite))
     }
 
-    static let noAccess = "I can't see your photos yet. Turn on Photos for Piko in the Settings app."
+    static let noAccess = "I can't see your photos yet. In Settings, open Apps, then Piko, then Photos, and choose Full Access."
 
     /// Asks the first time. After that, only the Settings app can change the answer.
     static func requestAccess() async -> Bool {

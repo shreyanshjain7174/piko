@@ -2570,6 +2570,7 @@ struct ArmView: View {
                         .font(.body)
                         .foregroundStyle(theme.ink)
                         .fixedSize(horizontal: false, vertical: true)
+                    if answer == PhotoRecall.noAccess { PhotoSettingsButton() }
                     Button("Thanks, Piko") { model.dismissAssistant(engaged: true) }
                         .buttonStyle(.pikoQuiet)
                 case .clarifying(let question):
