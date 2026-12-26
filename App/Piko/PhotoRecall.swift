@@ -48,6 +48,15 @@ final class PhotoRecall: ObservableObject {
         [.authorized, .limited].contains(PHPhotoLibrary.authorizationStatus(for: .readWrite))
     }
 
+    static let noAccess = "I can't see your photos yet. Turn on Photos for Piko in the Settings app."
+
+    /// Asks the first time. After that, only the Settings app can change the answer.
+    static func requestAccess() async -> Bool {
+        if hasAccess { return true }
+        let status = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
+        return status == .authorized || status == .limited
+    }
+
     private func load() throws -> Engine {
         if let engine { return engine }
         guard let models = Bundle.main.url(forResource: "picture", withExtension: nil) else {
@@ -117,12 +126,7 @@ final class PhotoRecall: ObservableObject {
         func answer(_ line: String, _ matches: [PhotoIndexStore.Match] = []) -> MomentAnswer {
             MomentAnswer(query: query, matches: matches, turnedDown: turnedDown, line: line)
         }
-        if !Self.hasAccess {
-            let status = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
-            guard status == .authorized || status == .limited else {
-                return answer("I can't see your photos yet. Turn on Photos for Piko in the Settings app.")
-            }
-        }
+        guard await Self.requestAccess() else { return answer(Self.noAccess) }
         do {
             let engine = try load()
             catchUp()

@@ -61,6 +61,10 @@ struct PikoApp: App {
                 // The Island's "Open to confirm" (piko://confirm): land on Home, where the
                 // pending read-back waits.
                 .onOpenURL { url in
+                    if url.isFileURL {
+                        if case .success(let app) = AppComposition.shared { app.openPicture(at: url) }
+                        return
+                    }
                     guard url == AssistantIslandStatus.confirmURL else { return }
                     #if DEBUG
                     print("PIKO_ISLAND open_url=\(url.absoluteString)")

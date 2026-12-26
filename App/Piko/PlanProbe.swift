@@ -4,6 +4,7 @@ import Foundation
 import FoundationModels
 import PikoBrain
 import PikoKit
+import PikoMemory
 import Photos
 import PikoPhotos
 import PikoTranscribe
@@ -14,12 +15,26 @@ import UIKit
 @MainActor
 enum PlanProbe {
     static func run(_ requests: String, app: AppComposition) async {
+        UIApplication.shared.isIdleTimerDisabled = true
+        defer { UIApplication.shared.isIdleTimerDisabled = false }
+        // Tells "someone left the app" from "the app is stuck" when a run ends early.
+        let leaving = [UIApplication.willResignActiveNotification, UIApplication.didEnterBackgroundNotification,
+                       UIApplication.willTerminateNotification].map { name in
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: nil) { note in
+                FileHandle.standardOutput.write(Data("PIKO_LEFT \(note.name.rawValue)\n".utf8))
+            }
+        }
+        defer { leaving.forEach(NotificationCenter.default.removeObserver) }
         if requests == "__piko_companion_device_check__" {
             await checkCompanion(app: app)
             return
         }
         if requests == "wake" {
             await checkWake()
+            return
+        }
+        if requests == "mind" {
+            await checkMind()
             return
         }
         if requests.hasPrefix("photos:") {
@@ -56,6 +71,7 @@ enum PlanProbe {
             .sorted { $0.lastPathComponent < $1.lastPathComponent }
         let listener = SpeechWakeListener(locale: Locale(identifier: "en-IN"))
         for clip in clips {
+            report("PIKO_WAKE_START \(clip.lastPathComponent) state=\(UIApplication.shared.applicationState.rawValue)")
             let clock = ContinuousClock(), start = clock.now
             let (stream, output) = AsyncStream<AVAudioPCMBuffer>.makeStream()
             let feed = SpeechFixtureBenchmark.feed(fixture: clip, to: output, started: start)
@@ -76,20 +92,103 @@ enum PlanProbe {
         report("PIKO_WAKE_DONE clips=\(clips.count)")
     }
 
+    private static func megabytes() -> Int {
+        var info = task_vm_info_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size)
+        let status = withUnsafeMutablePointer(to: &info) { pointer in
+            pointer.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
+            }
+        }
+        return status == KERN_SUCCESS ? Int(info.phys_footprint / 1_048_576) : -1
+    }
+
+    /// Recall and picture answers on this device. Made-up notes in a throwaway store and drawn
+    /// pictures only: never opens the owner's history or photos.
+    private static func checkMind() async {
+        func report(_ message: String) {
+            FileHandle.standardOutput.write(Data((message + "\n").utf8))
+        }
+        let clock = ContinuousClock()
+        func ms(since start: ContinuousClock.Instant) -> Int { Int((clock.now - start) / .milliseconds(1)) }
+        report("PIKO_MIND_START model=\(SystemLanguageModel.default.availability) mb=\(megabytes())")
+
+        let path = FileManager.default.temporaryDirectory.appendingPathComponent("probe-\(UUID().uuidString).sqlite")
+        defer { for end in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: path.path + end) } }
+        var start = clock.now
+        guard let folder = Bundle.main.url(forResource: "meaning", withExtension: nil),
+              let encoder = try? CoreMLMeaningEncoder(directory: folder),
+              let memory = try? SQLiteMemory(path: path, encoder: encoder) else { report("PIKO_MIND_FAILED no model"); return }
+        report("PIKO_MIND_LOAD ms=\(ms(since: start)) mb=\(megabytes())")
+        for round in 1...3 {
+            start = clock.now
+            let size = (try? await encoder.vector(for: "I parked on level 3", isQuestion: false))?.count ?? 0
+            report("PIKO_MIND_ENCODE round=\(round) ms=\(ms(since: start)) size=\(size) mb=\(megabytes()) state=\(UIApplication.shared.applicationState.rawValue)")
+        }
+        let told = ["Dr. Mehta said to cut down on salt", "I parked the car on level 3 near the blue pillar",
+                    "The wifi password at mom's house is on the fridge", "Riya is allergic to peanuts",
+                    "The insurance renewal is due on the 20th", "Kabir's birthday is on the 2nd of January",
+                    "The plumber is called Anand and he charges 600", "I lent my drill to Sameer"]
+        start = clock.now
+        for note in told + (1...192).map({ "Line \($0) of the shopping plan for week \($0 % 9)" }) {
+            await memory.record(CaptureResult(raw: note, shipped: note))
+        }
+        await memory.readNewNotes()
+        report("PIKO_MIND_READ notes=200 ms=\(ms(since: start)) mb=\(megabytes())")
+        let notes = NoteAnswer(memory: memory)
+        // Each question with the note that answers it, or nil.
+        for (question, answer) in [("What food advice did I get from my physician?", told[0]), ("Where is my vehicle?", told[1]),
+                                   ("How do I get online at my mother's?", told[2]), ("What can Riya not eat?", told[3]),
+                                   ("Who fixes the pipes?", told[6]), ("Who has my drill?", told[7]),
+                                   ("How do I boil an egg?", nil), ("What is the capital of France?", nil)] {
+            start = clock.now
+            let offered = await memory.notes(closestTo: question, limit: 8).map(\.shipped)
+            let search = ms(since: start)
+            start = clock.now
+            let found = await notes.note(answering: question)
+            let place = answer.flatMap(offered.firstIndex(of:)).map { String($0 + 1) } ?? "-"
+            report("PIKO_MIND_ASK place=\(place)/\(offered.count) search_ms=\(search) total_ms=\(ms(since: start)) sure=\(found?.isSure ?? false) q=\(question) a=\(found?.note.shipped ?? "-")")
+        }
+
+        let ticket = drawn(["Sample Air", "Booking confirmed", "BLR 06:15 to GOI 07:30", "Sat, 9 Jan 2027", "Flight SA 6382", "Seat 14C", "Total paid Rs 4,218"])
+        let chat = drawn(["Riya", "Dinner on Friday?", "Yes! 8:30 at Toit", "Can you bring the blue folder"])
+        let looking = PictureAnswer()
+        for (picture, question) in [(ticket, "What does this say?"), (ticket, "Which seat is mine?"), (ticket, "Which gate do I go to?"),
+                                    (chat, "Where is dinner?"), (chat, "What should I bring?")] {
+            guard let picture else { continue }
+            start = clock.now
+            let text = await PictureAnswer.readOnDevice(picture)
+            let read = ms(since: start)
+            start = clock.now
+            let reply = await looking.reply(to: question, about: picture)
+            report("PIKO_LOOK read_ms=\(read) lines=\(text.split(separator: "\n").count) total_ms=\(ms(since: start)) shown=\(reply.isShown) q=\(question) a=\(reply.text.replacingOccurrences(of: "\n", with: " / "))")
+        }
+        for picture in [ticket, chat].compactMap(\.self) {
+            start = clock.now
+            let call = await looking.draft(.calendar, from: picture)
+            report("PIKO_LOOK_ADD ms=\(ms(since: start)) title=\(call?.text ?? "-") when=\(call?.when?.formatted(date: .abbreviated, time: .shortened) ?? "-")")
+        }
+        report("PIKO_MIND_DONE mb=\(megabytes()) heat=\(ProcessInfo.processInfo.thermalState.rawValue)")
+    }
+
+    private static func drawn(_ lines: [String]) -> CGImage? {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        return UIGraphicsImageRenderer(size: CGSize(width: 1206, height: 2622), format: format).image { context in
+            UIColor.white.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 1206, height: 2622))
+            for (row, line) in lines.enumerated() {
+                (line as NSString).draw(at: CGPoint(x: 90, y: 300 + row * 150), withAttributes: [
+                    .font: UIFont.systemFont(ofSize: 60), .foregroundColor: UIColor.black,
+                ])
+            }
+        }.cgImage
+    }
+
     /// Times photo search over the real library. Prints counts, scores and memory, never what a photo shows.
     private static func checkPhotos(_ requests: [String], app: AppComposition) async {
         func report(_ message: String) {
             FileHandle.standardOutput.write(Data((message + "\n").utf8))
-        }
-        func megabytes() -> Int {
-            var info = task_vm_info_data_t()
-            var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size)
-            let status = withUnsafeMutablePointer(to: &info) { pointer in
-                pointer.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
-                    task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
-                }
-            }
-            return status == KERN_SUCCESS ? Int(info.phys_footprint / 1_048_576) : -1
         }
         let clock = ContinuousClock()
         for round in 1...2 {

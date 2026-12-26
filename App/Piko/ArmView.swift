@@ -79,6 +79,7 @@ final class HomeViewModel: ObservableObject {
     @Published private(set) var isExecutingTools = false
     @Published private(set) var isCelebrating = false
     @Published private(set) var spokenRepliesEnabled = true
+    /// Which engine decided, for tests and debugging. Never shown: how Piko works stays out of the way.
     @Published private(set) var engineCaption: String?
     private var companionStore: PikoCompanionStore?
     private var hasOfferedGreeting = false
@@ -128,6 +129,8 @@ final class HomeViewModel: ObservableObject {
     private var shownMoments: MomentAnswer?
     /// Set by "Tell me more": the next words are about that photo, whatever they are.
     private var isRefiningMoments = false
+    /// The picture being talked about. The next question may be about it too.
+    private var lookedAt: LookedAtPicture?
     private var actionRequest: String?
     /// What `holdForHome` queues: the original request of a clarified turn. Set with `actionRequest`.
     private var actionHomeRequest: String?
@@ -162,7 +165,7 @@ final class HomeViewModel: ObservableObject {
         switch state {
         case nil: nil
         case .thinking: LiveActivityContent.thinkingStatus
-        case .answer, .personalAnswer, .moments: LiveActivityContent.answerStatus
+        case .answer, .personalAnswer, .moments, .picture: LiveActivityContent.answerStatus
         case .clarifying, .contextProposals: LiveActivityContent.confirmStatus
         case .proposed(let plan, _, let canConfirm):
             canConfirm ? LiveActivityContent.confirmStatus(for: plan) : LiveActivityContent.confirmStatus
@@ -1137,6 +1140,8 @@ final class HomeViewModel: ObservableObject {
             return
         }
         assistant = .thinking
+        if await respondToPicture(result, requestID: requestID, session: session) { return }
+        guard isCurrent(requestID, session: session) else { return }
         if let (query, turnedDown) = momentSearch(in: result.shipped) {
             clarification = nil
             let answer = await app.photos.find(query, turnedDown: turnedDown)
@@ -1363,6 +1368,90 @@ final class HomeViewModel: ObservableObject {
             showIsland(LiveActivityContent.failureStatus)
             await finishTurn(requestID: requestID)
         }
+    }
+
+    /// Shows a picture another app handed over, ready for a question.
+    func showOpenedPicture() {
+        guard !isExecutingTools, let image = app.takeOpenedPicture() else { return }
+        dismissAssistant()
+        text = ""
+        error = nil
+        let picture = LookedAtPicture(image: image, line: "What would you like to know about this?")
+        lookedAt = picture
+        assistant = .picture(picture)
+    }
+
+    /// "What does this say?", "add this to my calendar". False when the words are not about a picture.
+    private func respondToPicture(_ result: CaptureResult, requestID: UUID, session: UUID?) async -> Bool {
+        let shown = lookedAt
+        lookedAt = nil
+        let asked = clarification == nil ? LookRequest.parse(result.shipped) : nil
+        // With a picture on screen, any question may be about it.
+        let isFollowUp = asked == nil && shown != nil && NoteAnswer.isQuestion(result.shipped)
+        guard let request = asked ?? (isFollowUp ? LookRequest(wish: .answer) : nil) else { return false }
+
+        let (image, problem) = await pictureInView(for: request, shown: shown)
+        guard isCurrent(requestID, session: session) else { return true }
+        guard let image else {
+            // "Add this" with nothing in view may be about what was just said.
+            guard request.wish == .answer else { return false }
+            await finishPictureTurn(.answer(problem), line: problem, result, requestID: requestID, session: session)
+            return true
+        }
+        if request.wish != .answer {
+            let call = await app.pictureAnswer.draft(request.wish, from: image)
+            guard isCurrent(requestID, session: session) else { return true }
+            guard let call, app.harness.actionDescriptors.contains(where: { $0.name == call.tool }) else {
+                let line = "I can't see what to add from this."
+                let picture = LookedAtPicture(image: image, line: line)
+                lookedAt = picture
+                await finishPictureTurn(.picture(picture), line: line, result, requestID: requestID, session: session)
+                return true
+            }
+            var talk = Conversation()
+            // The details come from a picture, not from the user, so this always asks first.
+            let reply = await talk.begin([call], context: calendar, now: .now, descriptors: app.harness.descriptors,
+                                         requiresExplicitConfirmation: true, grants: toolGrants)
+            guard isCurrent(requestID, session: session) else { return true }
+            conversation = talk
+            actionRequest = result.shipped
+            actionHomeRequest = result.shipped
+            actionSession = session
+            actionCaptureID = result.id
+            await handle(reply, requestID: requestID, userText: result.shipped, captureID: result.id)
+            return true
+        }
+        let answer = await app.pictureAnswer.reply(to: result.shipped, about: image)
+        guard isCurrent(requestID, session: session) else { return true }
+        if isFollowUp, !answer.isShown { return false }
+        let picture = LookedAtPicture(image: image, line: answer.text)
+        lookedAt = picture
+        await finishPictureTurn(.picture(picture), line: answer.text, result, requestID: requestID, session: session)
+        return true
+    }
+
+    private func pictureInView(for request: LookRequest, shown: LookedAtPicture?) async -> (CGImage?, problem: String) {
+        if !request.namesScreen {
+            if let shown { return (shown.image, "") }
+            if let photo = shownMoments?.matches.first?.record, !photo.isVideo, let image = await PictureInView.photo(photo.id) {
+                return (image, "")
+            }
+        }
+        guard await PhotoRecall.requestAccess() else { return (nil, PhotoRecall.noAccess) }
+        return (await PictureInView.newestScreenshot(anyAge: request.namesScreen), "Take a screenshot, then ask me again.")
+    }
+
+    private func finishPictureTurn(_ state: AssistantState, line: String, _ result: CaptureResult,
+                                   requestID: UUID, session: UUID?) async {
+        clarification = nil
+        assistant = state
+        // What a picture says must not reach the next model request as if someone had said it.
+        recordExchange(user: result.shipped, reply: "I answered from a picture.", requestID: requestID, session: session)
+        await recordTurn(.answer(line), captureID: result.id, requestID: requestID, session: session)
+        guard isCurrent(requestID, session: session) else { return }
+        await speak(line)
+        guard isCurrent(requestID, session: session) else { return }
+        await listen(followUp: true, requestID: requestID)
     }
 
     /// A new photo request, or more about the one on screen. Nil for everything else.
@@ -2027,7 +2116,10 @@ final class HomeViewModel: ObservableObject {
 
     func dismissAssistant(engaged: Bool = false) {
         // The photo was the answer. What was asked stays in History, not on Home.
-        if case .moments = assistant { text = "" }
+        switch assistant {
+        case .moments, .picture: text = ""
+        default: break
+        }
         let wasExecutingTools = isExecutingTools
         let completedActionWasVisible: Bool
         if case .done = assistant {
@@ -2037,7 +2129,7 @@ final class HomeViewModel: ObservableObject {
         }
         if let assistant {
             switch assistant {
-            case .answer, .personalAnswer, .moments, .done:
+            case .answer, .personalAnswer, .moments, .picture, .done:
                 recordAttention(engaged ? .engaged : .dismissed, for: .completion)
             default: break
             }
@@ -2152,14 +2244,8 @@ enum AssistantState: Equatable {
     case clarifying(String)
     case personalAnswer(String, source: String?)
     case moments(MomentAnswer)
+    case picture(LookedAtPicture)
     case done([ToolOutcome])
-
-    var showsEngineCaption: Bool {
-        switch self {
-        case .contextProposals, .proposed, .answer, .clarifying, .personalAnswer, .done: true
-        case .thinking, .moments: false
-        }
-    }
 }
 
 /// The work leads; a small Piko stays nearby without taking over the screen.
@@ -2183,6 +2269,11 @@ struct ArmView: View {
         return answer
     }
 
+    private var shownPicture: LookedAtPicture? {
+        guard !isHearing, model.error == nil, case .picture(let picture) = model.assistant else { return nil }
+        return picture
+    }
+
     private var isHearing: Bool { model.phase == .capturing || model.phase == .tidying }
 
     /// Something to read or act on, so Piko steps back to make room.
@@ -2200,6 +2291,8 @@ struct ArmView: View {
                     }
                     .task(id: shownMoment) { await model.improveMoment(shownMoment) }
                     .transition(.opacity)
+                } else if let shownPicture {
+                    LookStage(picture: shownPicture).transition(.opacity)
                 } else {
                     stage.transition(.opacity)
                 }
@@ -2212,7 +2305,7 @@ struct ArmView: View {
                     Button { showHistory = true } label: { Label("Earlier", systemImage: "clock") }
                         .accessibilityIdentifier("home.earlier")
                 }
-                if shownMoment != nil {
+                if shownMoment != nil || shownPicture != nil {
                     ToolbarItem(placement: .topBarTrailing) {
                         Button { model.dismissAssistant() } label: { Label("Close", systemImage: "xmark") }
                             .accessibilityIdentifier("assistant.dismiss")
@@ -2440,7 +2533,7 @@ struct ArmView: View {
                     .accessibilityIdentifier("assistant.dismiss")
                 }
                 switch state {
-                case .thinking, .moments: EmptyView()
+                case .thinking, .moments, .picture: EmptyView()
                 case .contextProposals(let card):
                     ContextProposalCard(card: card,
                         onSaveAll: { await model.saveProposalCard($0) },
@@ -2516,12 +2609,6 @@ struct ArmView: View {
                     .font(.body)
                     Button("All good") { model.dismissAssistant(engaged: true) }
                         .buttonStyle(.pikoQuiet)
-                }
-                if state.showsEngineCaption, let caption = model.engineCaption {
-                    Text(caption)
-                        .font(.caption)
-                        .foregroundStyle(theme.ink2)
-                        .accessibilityIdentifier("assistant.engine")
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)

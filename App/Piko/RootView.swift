@@ -72,6 +72,11 @@ private struct PikoRootContent: View {
                 await model?.talk()
             }
             app.onConfirmRequested = { homeTab.wrappedValue = .home }
+            app.onPictureOpened = { [weak model] in
+                homeTab.wrappedValue = .home
+                model?.showOpenedPicture()
+            }
+            model.showOpenedPicture()   // One that launched Piko came before this was set.
             app.onAskRequested = { [weak model] text, accepted in
                 // Busy: leave the ask queued; the canSubmitRequest change above retries it.
                 guard let model, model.canSubmitRequest else { return }

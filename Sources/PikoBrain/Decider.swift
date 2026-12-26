@@ -369,7 +369,7 @@ public struct ModelDecider: AssistantDeciding {
             let text = clause.lowercased()
             return !text.hasPrefix("remind me what") && leads.contains(where: text.hasPrefix)
         }) else { return nil }
-        return lowered
+        return strippedWrappers(request)   // As said: names keep their capitals.
     }
 
     // MARK: - Strict phone-command parser fallback
