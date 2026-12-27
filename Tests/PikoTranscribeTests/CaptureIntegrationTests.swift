@@ -2,6 +2,7 @@ import Foundation
 import Testing
 import PikoBrain
 import PikoKit
+import PikoTestSupport
 import PikoMemory
 @testable import PikoTranscribe
 #if os(iOS)
@@ -369,44 +370,6 @@ final class MockSessionChannel: SessionChannel, @unchecked Sendable {
     func writeResult(_ result: CaptureResult) {
         lock.withLock { self.result = result }
         post(.resultReady)
-    }
-}
-
-/// Serializes tests that touch process-wide `AVAudioSession` / `AVAudioEngine`.
-/// Copied locally so PikoTranscribeTests does not depend on PikoAudioTests.
-actor AudioSessionTestGate {
-    static let shared = AudioSessionTestGate()
-    private var busy = false
-    private var waiters: [CheckedContinuation<Void, Never>] = []
-
-    func run<T: Sendable>(_ body: @Sendable () async throws -> T) async rethrows -> T {
-        await acquire()
-        do {
-            let value = try await body()
-            release()
-            return value
-        } catch {
-            release()
-            throw error
-        }
-    }
-
-    private func acquire() async {
-        if !busy {
-            busy = true
-            return
-        }
-        await withCheckedContinuation { continuation in
-            waiters.append(continuation)
-        }
-    }
-
-    private func release() {
-        if waiters.isEmpty {
-            busy = false
-        } else {
-            waiters.removeFirst().resume()
-        }
     }
 }
 

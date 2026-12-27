@@ -34,14 +34,16 @@ let package = Package(
         .target(name: "PikoBrain", dependencies: ["PikoKit", "PikoMemory"]),
         .target(name: "PikoPhotos", dependencies: ["PikoKit"]),
         .target(name: "PikoUI", dependencies: ["PikoKit"], resources: [.process("Resources")]),
+        // Stand-ins shared by the tests. PikoAppTests compiles the same folder (App/project.yml).
+        .target(name: "PikoTestSupport", dependencies: ["PikoKit", "PikoBrain"], path: "Tests/Support"),
         .testTarget(name: "PikoKitTests", dependencies: ["PikoKit", "PikoBrain", "PikoMemory"]),
-        .testTarget(name: "PikoMemoryTests", dependencies: ["PikoMemory", "PikoMind", "PikoKit"], resources: [.copy("Fixtures")]),
+        .testTarget(name: "PikoMemoryTests", dependencies: ["PikoMemory", "PikoMind", "PikoKit", "PikoTestSupport"], resources: [.copy("Fixtures")]),
         .testTarget(name: "PikoMindTests", dependencies: ["PikoMind", "PikoMemory", "PikoKit"]),
         .testTarget(name: "PikoPhotosTests", dependencies: ["PikoPhotos", "PikoKit"]),
         .testTarget(name: "PikoUITests", dependencies: ["PikoUI", "PikoKit"], exclude: ["ContextLoopUITests.swift"]),
         .testTarget(name: "PikoBridgeTests", dependencies: ["PikoBridge", "PikoKit"]),
-        .testTarget(name: "PikoAudioTests", dependencies: ["PikoAudio", "PikoKit"]),
-        .testTarget(name: "PikoTranscribeTests", dependencies: ["PikoTranscribe", "PikoKit", "PikoAudio", "PikoCaptureCore", "PikoBrain", "PikoMemory"]),
+        .testTarget(name: "PikoAudioTests", dependencies: ["PikoAudio", "PikoKit", "PikoTestSupport"]),
+        .testTarget(name: "PikoTranscribeTests", dependencies: ["PikoTranscribe", "PikoKit", "PikoAudio", "PikoCaptureCore", "PikoBrain", "PikoMemory", "PikoTestSupport"]),
         // CaptureCoordinator lives in App/Piko; expose it to PikoTranscribeTests
         // the same way PikoKeyboardCore exposes insertion without the UIKit app shell.
         .target(
@@ -93,6 +95,6 @@ let package = Package(
             ]
         ),
         .testTarget(name: "PikoKeyboardTests", dependencies: ["PikoKit", "PikoKeyboardCore"]),
-        .testTarget(name: "PikoBrainTests", dependencies: ["PikoBrain", "PikoKit", "PikoMemory"]),
+        .testTarget(name: "PikoBrainTests", dependencies: ["PikoBrain", "PikoKit", "PikoMemory", "PikoTestSupport"]),
     ]
 )

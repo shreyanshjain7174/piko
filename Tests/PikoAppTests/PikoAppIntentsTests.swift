@@ -10,27 +10,6 @@ import Testing
 @testable import Piko
 
 #if DEBUG
-private func intentFixturePath() -> URL {
-    FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".sqlite")
-}
-
-private func removeIntentFixture(_ path: URL) {
-    for suffix in ["", "-wal", "-shm"] {
-        try? FileManager.default.removeItem(atPath: path.path + suffix)
-    }
-}
-
-private actor IntentStubDecider: AssistantDeciding {
-    let result: DecisionResult
-
-    init(_ result: DecisionResult) { self.result = result }
-
-    func decide(_ request: String, context: DecisionContext, tools: [ToolDescriptor],
-                now: Date) async throws -> DecisionResult {
-        result
-    }
-}
-
 private let allAuthorized = Dictionary(uniqueKeysWithValues: ToolPermission.allCases.map {
     ($0, ToolAuthorization.authorized)
 })
@@ -59,8 +38,8 @@ private struct IntentSpyTool: PikoTool {
 struct PikoAppIntentsTests {
     @Test("Save note persists directly to local item store and rejects empty input")
     func saveNotePersistsLocally() async throws {
-        let path = intentFixturePath()
-        defer { removeIntentFixture(path) }
+        let path = temporaryDatabase()
+        defer { removeDatabase(path) }
         let store = try SQLiteMemory(path: path)
 
         await #expect(throws: PikoIntentError.self) {
@@ -75,8 +54,8 @@ struct PikoAppIntentsTests {
 
     @Test("Search memory answers confirmed facts, forgets honestly, and recalls captures")
     func searchMemoryUsesConfirmedFactsAndCaptures() async throws {
-        let path = intentFixturePath()
-        defer { removeIntentFixture(path) }
+        let path = temporaryDatabase()
+        defer { removeDatabase(path) }
         let store = try SQLiteMemory(path: path)
 
         let capture = CaptureResult(raw: "Remember my sister is Riya", shipped: "Remember my sister is Riya")
@@ -104,8 +83,8 @@ struct PikoAppIntentsTests {
 
     @Test("Ask intent runs local notes but never auto-runs external actions without confirmation")
     func askIntentRespectsConfirmationBoundary() async throws {
-        let path = intentFixturePath()
-        defer { removeIntentFixture(path) }
+        let path = temporaryDatabase()
+        defer { removeDatabase(path) }
         let store = try SQLiteMemory(path: path)
         let spy = IntentExternalSpy()
 
@@ -119,7 +98,7 @@ struct PikoAppIntentsTests {
         )
         let harness = ToolHarness(tools: [localNote, externalMessage])
 
-        let externalDecider = IntentStubDecider(.init(
+        let externalDecider = ScriptedDecider(otherwise: .init(
             decision: .act([ToolCall(tool: ToolName.message, text: "Riya: Running late")]),
             source: .model
         ))
@@ -133,7 +112,7 @@ struct PikoAppIntentsTests {
         #expect(externalReply.contains("open a message draft to Riya"))
         #expect(await spy.ran == 0)
 
-        let localDecider = IntentStubDecider(.init(
+        let localDecider = ScriptedDecider(otherwise: .init(
             decision: .act([ToolCall(tool: ToolName.note, text: "Pick up dry cleaning")]),
             source: .model
         ))
@@ -158,15 +137,15 @@ struct PikoAppIntentsTests {
 
     @Test("Off screen, a photo request waits for Home and never reaches the model")
     func askIntentQueuesPhotoRequests() async throws {
-        let path = intentFixturePath()
-        defer { removeIntentFixture(path) }
+        let path = temporaryDatabase()
+        defer { removeDatabase(path) }
         let store = try SQLiteMemory(path: path)
         var queued: [String] = []
         var statuses: [AssistantIslandStatus] = []
         let reply = try await PikoIntentRunner.ask(
             "find the photo of me under a tree",
             memory: store,
-            decider: IntentStubDecider(.init(decision: .answer("model was asked"), source: .model)),
+            decider: ScriptedDecider(otherwise: .init(decision: .answer("model was asked"), source: .model)),
             harness: ToolHarness(tools: []),
             island: { statuses.append($0) },
             queueForHome: { queued.append($0) }
@@ -178,8 +157,8 @@ struct PikoAppIntentsTests {
 
     @Test("Off screen, a granted timer runs now and a granted message draft waits for Home")
     func askIntentHonoursGrantsAndTheForegroundSplit() async throws {
-        let path = intentFixturePath()
-        defer { removeIntentFixture(path) }
+        let path = temporaryDatabase()
+        defer { removeDatabase(path) }
         let store = try SQLiteMemory(path: path)
         let spy = IntentExternalSpy()
         let harness = ToolHarness(tools: [
@@ -191,7 +170,7 @@ struct PikoAppIntentsTests {
         var queued: [String] = []
         _ = try await PikoIntentRunner.ask(
             "set a timer for 10 minutes", memory: store,
-            decider: IntentStubDecider(.init(
+            decider: ScriptedDecider(otherwise: .init(
                 decision: .act([ToolCall(tool: ToolName.timer, text: "10 minutes")]), source: .model)),
             harness: harness, grants: ToolGrants(), authorization: allAuthorized,
             island: { statuses.append($0) }, queueForHome: { queued.append($0) })
@@ -202,7 +181,7 @@ struct PikoAppIntentsTests {
         statuses = []
         let reply = try await PikoIntentRunner.ask(
             "text Riya running late", memory: store,
-            decider: IntentStubDecider(.init(
+            decider: ScriptedDecider(otherwise: .init(
                 decision: .act([ToolCall(tool: ToolName.message, text: "Riya: Running late")]), source: .model)),
             harness: harness, grants: ToolGrants(), authorization: allAuthorized,
             island: { statuses.append($0) }, queueForHome: { queued.append($0) })
@@ -214,8 +193,8 @@ struct PikoAppIntentsTests {
 
     @Test("Off screen, an ungranted shortcut waits on its confirm, not on Open to finish")
     func ungrantedShortcutConfirms() async throws {
-        let path = intentFixturePath()
-        defer { removeIntentFixture(path) }
+        let path = temporaryDatabase()
+        defer { removeDatabase(path) }
         let store = try SQLiteMemory(path: path)
         let spy = IntentExternalSpy()
         let harness = ToolHarness(tools: [
@@ -225,7 +204,7 @@ struct PikoAppIntentsTests {
         var queued: [String] = []
         let reply = try await PikoIntentRunner.ask(
             "run my Focus shortcut", memory: store,
-            decider: IntentStubDecider(.init(
+            decider: ScriptedDecider(otherwise: .init(
                 decision: .act([ToolCall(tool: ToolName.shortcut, text: "Focus")]), source: .model)),
             harness: harness, grants: ToolGrants(), authorization: allAuthorized,
             island: { statuses.append($0) }, queueForHome: { queued.append($0) })
@@ -238,8 +217,8 @@ struct PikoAppIntentsTests {
 
     @Test("Off screen, a parser act that overrode a model reply confirms even for a granted tool")
     func parserOverrideConfirmsFromSiri() async throws {
-        let path = intentFixturePath()
-        defer { removeIntentFixture(path) }
+        let path = temporaryDatabase()
+        defer { removeDatabase(path) }
         let store = try SQLiteMemory(path: path)
         let spy = IntentExternalSpy()
         let harness = ToolHarness(tools: [
@@ -248,7 +227,7 @@ struct PikoAppIntentsTests {
         #expect(ToolGrants().allows(ToolName.music))
         let reply = try await PikoIntentRunner.ask(
             "Play Deep Focus", memory: store,
-            decider: IntentStubDecider(.init(
+            decider: ScriptedDecider(otherwise: .init(
                 decision: .act([ToolCall(tool: ToolName.music, text: "Deep Focus")]),
                 source: .rules(reason: "Parser matched explicit music.play request"),
                 requiresExplicitConfirmation: true)),
@@ -268,8 +247,8 @@ struct PikoAppIntentsTests {
 
     @Test("Off screen, a granted tool whose permission is not yet determined waits for Home")
     func undeterminedPermissionWaitsForHome() async throws {
-        let path = intentFixturePath()
-        defer { removeIntentFixture(path) }
+        let path = temporaryDatabase()
+        defer { removeDatabase(path) }
         let store = try SQLiteMemory(path: path)
         let spy = IntentExternalSpy()
         let harness = ToolHarness(tools: [
@@ -281,7 +260,7 @@ struct PikoAppIntentsTests {
         var queued: [String] = []
         let reply = try await PikoIntentRunner.ask(
             "set a timer for 10 minutes", memory: store,
-            decider: IntentStubDecider(.init(
+            decider: ScriptedDecider(otherwise: .init(
                 decision: .act([ToolCall(tool: ToolName.timer, text: "10 minutes")]), source: .model)),
             harness: harness, grants: ToolGrants(), authorization: state,
             island: { statuses.append($0) }, queueForHome: { queued.append($0) })
@@ -293,15 +272,15 @@ struct PikoAppIntentsTests {
 
     @Test("Off screen, a calendar clash becomes a question for Home; without access it is not checked")
     func offScreenCalendarClash() async throws {
-        let path = intentFixturePath()
-        defer { removeIntentFixture(path) }
+        let path = temporaryDatabase()
+        defer { removeDatabase(path) }
         let store = try SQLiteMemory(path: path)
         let spy = IntentExternalSpy()
         let harness = ToolHarness(tools: [
             IntentSpyTool(descriptor: .init(name: ToolName.calendar, summary: "Calendar", risk: .external), spy: spy),
         ])
         let when = Date().addingTimeInterval(86_400)
-        let decider = IntentStubDecider(.init(
+        let decider = ScriptedDecider(otherwise: .init(
             decision: .act([ToolCall(tool: ToolName.calendar, text: "Dentist", when: when, timeKnown: true)]),
             source: .model))
         var statuses: [AssistantIslandStatus] = []

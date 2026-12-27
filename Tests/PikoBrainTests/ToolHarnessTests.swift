@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 import PikoKit
+import PikoTestSupport
 @testable import PikoBrain
 
 private actor Ledger {
@@ -19,32 +20,9 @@ private struct FakeTool: PikoTool {
     }
 }
 
-private actor ToolRunGate {
-    private var waiting: CheckedContinuation<Void, Never>?
-    private var observer: CheckedContinuation<Void, Never>?
-    private var hasArrived = false
-
-    func pause() async {
-        hasArrived = true
-        observer?.resume()
-        observer = nil
-        await withCheckedContinuation { waiting = $0 }
-    }
-
-    func arrived() async {
-        if hasArrived { return }
-        await withCheckedContinuation { observer = $0 }
-    }
-
-    func release() {
-        waiting?.resume()
-        waiting = nil
-    }
-}
-
 private struct GatedTool: PikoTool {
     let descriptor: ToolDescriptor
-    let gate: ToolRunGate
+    let gate: Gate
     let ledger: Ledger
 
     func run(_ call: ToolCall) async throws -> String {
@@ -101,7 +79,7 @@ private struct GatedTool: PikoTool {
     }
 
     @Test func cancellationDuringOneStepDoesNotStartTheNextStep() async {
-        let gate = ToolRunGate()
+        let gate = Gate()
         let ledger = Ledger()
         let harness = ToolHarness(tools: [
             GatedTool(

@@ -57,16 +57,19 @@ make open                   # opens it
 Review and safely scan third-party tooling before running setup; it registers external MCP
 packages. Setup is not required for `make project` or the existing local test commands.
 
-## Native companion tests
-
-`make test` covers the shared modules. Test the actual app renderer and Home state separately:
+## Checks
 
 ```bash
-make project
-xcodebuild -project App/Piko.xcodeproj -scheme Piko \
-  -destination 'platform=iOS Simulator,name=iPhone 17' \
-  -only-testing:PikoAppTests -parallel-testing-enabled NO test
+make check        # everything, side by side: module, app and capture tests, Semgrep, keyboard check
+make check-fast   # module tests and the keyboard check, about 10 seconds
 ```
+
+`make check` prints one line per part and the first failures. The app and capture tests need an iPhone 17
+simulator; set `PIKO_SIMULATOR` to another name or id. The first run builds everything and takes longer.
+Run it before a pull request, because CI only runs the fast part.
+
+New tests start from `Tests/Support` (`ScriptedDecider` for the model, `Gate` to hold a step) and
+`makeTestApp` in `Tests/PikoAppTests/TestApp.swift`.
 
 The Test action uses a Debug-only empty root while tests create the actual renderer.
 This keeps the normal Home animation from holding the test process open.

@@ -8,17 +8,6 @@ import Testing
 #if DEBUG
 private enum SettingsFixtureError: Error { case sqlite }
 
-private func settingsFixturePath() -> URL {
-    FileManager.default.temporaryDirectory
-        .appendingPathComponent("piko-settings-\(UUID().uuidString).sqlite")
-}
-
-private func removeSettingsFixture(_ path: URL) {
-    for suffix in ["", "-wal", "-shm"] {
-        try? FileManager.default.removeItem(atPath: path.path + suffix)
-    }
-}
-
 private func breakSettingsFixture(_ path: URL) throws {
     var handle: OpaquePointer?
     guard sqlite3_open_v2(path.path, &handle, SQLITE_OPEN_READWRITE, nil) == SQLITE_OK,
@@ -67,8 +56,8 @@ struct PersonalMemorySettingsTests {
 
     @Test("Sensitive and unchanged edits never create history or turns")
     func refusedEditsDoNotPersist() async throws {
-        let path = settingsFixturePath()
-        defer { removeSettingsFixture(path) }
+        let path = temporaryDatabase()
+        defer { removeDatabase(path) }
         let memory = try SQLiteMemory(path: path)
         let saved = try await save(memory, key: "my/city", value: "Pune")
         let model = PersonalMemorySettingsModel(memory: memory)
@@ -97,8 +86,8 @@ struct PersonalMemorySettingsTests {
 
     @Test("Edited fact cites a history capture that can be deleted without losing the fact")
     func editHistoryDeletionRemovesSource() async throws {
-        let path = settingsFixturePath()
-        defer { removeSettingsFixture(path) }
+        let path = temporaryDatabase()
+        defer { removeDatabase(path) }
         let memory = try SQLiteMemory(path: path)
         let original = try await save(memory, key: "my/city", value: "Pune")
         let model = PersonalMemorySettingsModel(memory: memory)
@@ -130,8 +119,8 @@ struct PersonalMemorySettingsTests {
 
     @Test("Only actual saved facts appear; missing provenance is not described as a citation")
     func readsSavedFactsAndSourceAvailability() async throws {
-        let path = settingsFixturePath()
-        defer { removeSettingsFixture(path) }
+        let path = temporaryDatabase()
+        defer { removeDatabase(path) }
         let memory = try SQLiteMemory(path: path)
         let model = PersonalMemorySettingsModel(memory: memory)
         await model.load()
@@ -158,8 +147,8 @@ struct PersonalMemorySettingsTests {
 
     @Test("The 100-result bound is visible and a specific search can find a later fact")
     func boundedSearch() async throws {
-        let path = settingsFixturePath()
-        defer { removeSettingsFixture(path) }
+        let path = temporaryDatabase()
+        defer { removeDatabase(path) }
         let memory = try SQLiteMemory(path: path)
         let model = PersonalMemorySettingsModel(memory: memory)
         let source = try await memory.appendTurn(session: UUID(), role: .user,
@@ -184,8 +173,8 @@ struct PersonalMemorySettingsTests {
 
     @Test("Cancel and absence of confirmation do not delete; confirmed forget removes only selected key")
     func forgetRequiresConfirmation() async throws {
-        let path = settingsFixturePath()
-        defer { removeSettingsFixture(path) }
+        let path = temporaryDatabase()
+        defer { removeDatabase(path) }
         let memory = try SQLiteMemory(path: path)
         let city = try await save(memory, key: "my/city", value: "Pune")
         let sister = try await save(memory, key: "my/sister", value: "Riya")
@@ -209,8 +198,8 @@ struct PersonalMemorySettingsTests {
 
     @Test("A saved fact changed after selection is not deleted without a fresh review")
     func staleUpdateNeedsNewConfirmation() async throws {
-        let path = settingsFixturePath()
-        defer { removeSettingsFixture(path) }
+        let path = temporaryDatabase()
+        defer { removeDatabase(path) }
         let memory = try SQLiteMemory(path: path)
         let original = try await save(memory, key: "my/city", value: "Pune")
         let model = PersonalMemorySettingsModel(memory: memory)
@@ -230,8 +219,8 @@ struct PersonalMemorySettingsTests {
 
     @Test("Deleting and recreating the same key cannot satisfy an old approval")
     func staleDeleteRecreateNeedsNewConfirmation() async throws {
-        let path = settingsFixturePath()
-        defer { removeSettingsFixture(path) }
+        let path = temporaryDatabase()
+        defer { removeDatabase(path) }
         let memory = try SQLiteMemory(path: path)
         let original = try await save(memory, key: "my/city", value: "Pune")
         let model = PersonalMemorySettingsModel(memory: memory)
@@ -248,8 +237,8 @@ struct PersonalMemorySettingsTests {
 
     @Test("A real SQLite read error is visible and ends loading rather than showing an empty success")
     func readErrorIsVisible() async throws {
-        let path = settingsFixturePath()
-        defer { removeSettingsFixture(path) }
+        let path = temporaryDatabase()
+        defer { removeDatabase(path) }
         let memory = try SQLiteMemory(path: path)
         let model = PersonalMemorySettingsModel(memory: memory)
         try breakSettingsFixture(path)

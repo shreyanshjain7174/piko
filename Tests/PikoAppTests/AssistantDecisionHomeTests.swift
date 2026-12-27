@@ -5,65 +5,9 @@ import Testing
 @testable import Piko
 
 #if DEBUG && targetEnvironment(simulator)
-private actor DecisionFixture {
-    var responses: [DecisionResult]
-    var requests: [(String, DecisionContext)] = []
-    init(_ responses: [DecisionResult]) { self.responses = responses }
-    func next(_ text: String, context: DecisionContext) -> DecisionResult {
-        requests.append((text, context))
-        return responses.isEmpty
-            ? .init(decision: .unknown("No evidence."), source: .rules(reason: "Fixture empty"))
-            : responses.removeFirst()
-    }
-}
-
-private struct FixtureDecider: AssistantDeciding {
-    let fixture: DecisionFixture
-    func decide(_ request: String, context: DecisionContext, tools: [ToolDescriptor],
-                now: Date) async throws -> DecisionResult {
-        await fixture.next(request, context: context)
-    }
-}
-
-private actor DecisionGate {
-    private var waiting: CheckedContinuation<Void, Never>?
-    private var observer: CheckedContinuation<Void, Never>?
-    private var hasArrived = false
-    func pause() async {
-        hasArrived = true
-        observer?.resume()
-        observer = nil
-        await withCheckedContinuation { waiting = $0 }
-    }
-    func arrived() async {
-        if hasArrived { return }
-        await withCheckedContinuation { observer = $0 }
-    }
-    func release() { waiting?.resume(); waiting = nil }
-}
-
-private struct PausedDecider: AssistantDeciding {
-    let gate: DecisionGate
-    func decide(_ request: String, context: DecisionContext, tools: [ToolDescriptor],
-                now: Date) async throws -> DecisionResult {
-        await gate.pause()
-        return .init(decision: .answer("Late reply"), source: .model)
-    }
-}
-
 @Suite("Native Home decision routing and voice context", .serialized)
 @MainActor
 struct AssistantDecisionHomeTests {
-    private func makeFixture(_ decider: any AssistantDeciding) throws -> (URL, AppComposition, HomeViewModel) {
-        let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".sqlite")
-        let app = try AppComposition.isolatedForTests(historyPath: path, decider: decider)
-        return (path, app, HomeViewModel(app: app))
-    }
-    private func clean(_ path: URL) {
-        for suffix in ["", "-wal", "-shm"] {
-            try? FileManager.default.removeItem(atPath: path.path + suffix)
-        }
-    }
     private func voice(_ text: String, model: HomeViewModel, app: AppComposition) async {
         let capture = CaptureResult(raw: text, shipped: text)
         await app.memory.record(capture)
@@ -73,9 +17,9 @@ struct AssistantDecisionHomeTests {
     /// The early reply only counts if Home and "Hey Piko" ask with exactly the same facts later on.
     @Test(arguments: [true, false])
     func aReplyStartedAtThePauseIsTheOneUsed(onHome: Bool) async throws {
-        let fixture = DecisionFixture([.init(decision: .answer("Here is one."), source: .model)])
-        let (path, app, model) = try makeFixture(FixtureDecider(fixture: fixture))
-        defer { clean(path) }
+        let fixture = ScriptedDecider([.init(decision: .answer("Here is one."), source: .model)])
+        let (path, app, model) = try makeTestApp(fixture)
+        defer { removeDatabase(path) }
         await app.memory.record(CaptureResult(raw: "", shipped: "Riya told a joke about cats."))
         let said = CaptureResult(raw: "", shipped: "Tell me a joke about cats.")
         if onHome {
@@ -97,14 +41,12 @@ struct AssistantDecisionHomeTests {
     @Test(.enabled(if: Bundle.main.url(forResource: "meaning", withExtension: nil) != nil,
                    "run scripts/prepare-meaning-model.py first"))
     func homeQuotesANoteThatSharesNoWordsWithTheQuestion() async throws {
-        let fixture = DecisionFixture([])
-        let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".sqlite")
-        defer { clean(path) }
+        let fixture = ScriptedDecider([])
         let note = "Dr. Mehta said to cut down on salt."
-        let app = try AppComposition.isolatedForTests(
-            historyPath: path, decider: FixtureDecider(fixture: fixture),
+        let (path, app, model) = try makeTestApp(
+            fixture,
             pickNote: { _, notes in notes.first == note ? .init(position: 0, isSure: true) : nil })
-        let model = HomeViewModel(app: app)
+        defer { removeDatabase(path) }
         for text in ["I parked on level 3.", note, "Our flight leaves at 6."] {
             await app.memory.record(CaptureResult(raw: text, shipped: text))
         }
@@ -117,16 +59,14 @@ struct AssistantDecisionHomeTests {
     @Test(.enabled(if: Bundle.main.url(forResource: "meaning", withExtension: nil) != nil,
                    "run scripts/prepare-meaning-model.py first"))
     func anUnsureNoteOnlyReplacesNotKnowing() async throws {
-        let fixture = DecisionFixture([
+        let fixture = ScriptedDecider([
             .init(decision: .answer("Boil it for 8 minutes."), source: .model),
             .init(decision: .unknown("I do not know."), source: .model),
         ])
-        let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".sqlite")
-        defer { clean(path) }
-        let app = try AppComposition.isolatedForTests(
-            historyPath: path, decider: FixtureDecider(fixture: fixture),
+        let (path, app, model) = try makeTestApp(
+            fixture,
             pickNote: { _, _ in .init(position: 0, isSure: false) })
-        let model = HomeViewModel(app: app)
+        defer { removeDatabase(path) }
         let note = "The cake recipe needs 3 eggs."
         await app.memory.record(CaptureResult(raw: note, shipped: note))
         #expect(await model.submitTypedRequest("How do I boil an egg?"))
@@ -137,14 +77,14 @@ struct AssistantDecisionHomeTests {
     }
 
     @Test func typedAnswerAskActionAndRulesCaption() async throws {
-        let fixture = DecisionFixture([
+        let fixture = ScriptedDecider([
             .init(decision: .answer("A gentle answer"), source: .model),
             .init(decision: .ask("Which one?"), source: .model),
             .init(decision: .unknown("I do not know."), source: .rules(reason: "Model unavailable")),
             .init(decision: .act([ToolCall(tool: ToolName.note, text: "Milk")]), source: .model),
         ])
-        let (path, _, model) = try makeFixture(FixtureDecider(fixture: fixture))
-        defer { clean(path) }
+        let (path, _, model) = try makeTestApp(fixture)
+        defer { removeDatabase(path) }
         #expect(await model.submitTypedRequest("What is a haiku?"))
         #expect(model.assistant == .answer("A gentle answer"))
         #expect(model.engineCaption == "On-device model")
@@ -169,12 +109,12 @@ struct AssistantDecisionHomeTests {
     }
 
     @Test func modelQuestionAndPlainYesCannotRunALocalActionWithoutFreshConfirmation() async throws {
-        let fixture = DecisionFixture([
+        let fixture = ScriptedDecider([
             .init(decision: .ask("Should I save a note about stretching?"), source: .model),
             .init(decision: .act([ToolCall(tool: ToolName.note, text: "Stretching")]), source: .model),
         ])
-        let (path, _, model) = try makeFixture(FixtureDecider(fixture: fixture))
-        defer { clean(path) }
+        let (path, _, model) = try makeTestApp(fixture)
+        defer { removeDatabase(path) }
         #expect(await model.submitTypedRequest("save a note about stretching"))
         #expect(model.assistant == .clarifying("Should I save a note about stretching?"))
         #expect(await model.submitTypedRequest("yes"))
@@ -189,9 +129,9 @@ struct AssistantDecisionHomeTests {
     }
 
     @Test func closingVoicePhraseKeepsTheVisibleAnswerCaption() async throws {
-        let fixture = DecisionFixture([.init(decision: .answer("Take it gently."), source: .model)])
-        let (path, app, model) = try makeFixture(FixtureDecider(fixture: fixture))
-        defer { clean(path) }
+        let fixture = ScriptedDecider([.init(decision: .answer("Take it gently."), source: .model)])
+        let (path, app, model) = try makeTestApp(fixture)
+        defer { removeDatabase(path) }
         model.suppressAutomaticCaptureForTests = true
         let spoken = model.spokenRepliesEnabled
         model.setSpokenReplies(false)
@@ -211,11 +151,11 @@ struct AssistantDecisionHomeTests {
     }
 
     @Test func voiceKeepsTwoRealExchangesAcrossResponseIDsButTypedDoesNot() async throws {
-        let fixture = DecisionFixture((0..<4).map {
+        let fixture = ScriptedDecider((0..<4).map {
             .init(decision: .answer("Actual answer \($0)"), source: .model)
         })
-        let (path, app, model) = try makeFixture(FixtureDecider(fixture: fixture))
-        defer { clean(path) }
+        let (path, app, model) = try makeTestApp(fixture)
+        defer { removeDatabase(path) }
         model.suppressAutomaticCaptureForTests = true
         let spoken = model.spokenRepliesEnabled
         model.setSpokenReplies(false)
@@ -239,11 +179,11 @@ struct AssistantDecisionHomeTests {
     }
 
     @Test func confirmedForgetPurgesVoiceEvidenceNotOriginalCapture() async throws {
-        let fixture = DecisionFixture([
+        let fixture = ScriptedDecider([
             .init(decision: .unknown("Not in memory"), source: .model),
         ])
-        let (path, app, model) = try makeFixture(FixtureDecider(fixture: fixture))
-        defer { clean(path) }
+        let (path, app, model) = try makeTestApp(fixture)
+        defer { removeDatabase(path) }
         #expect(await model.submitTypedRequest("Remember my sister is Riya"))
         #expect(await model.submitTypedRequest("yes"))
         model.suppressAutomaticCaptureForTests = true
@@ -269,8 +209,8 @@ struct AssistantDecisionHomeTests {
     }
 
     @Test func unavailableDefaultDecisionStillFilesExplicitNote() async throws {
-        let (path, _, model) = try makeFixture(ModelDecider())
-        defer { clean(path) }
+        let (path, _, model) = try makeTestApp(ModelDecider())
+        defer { removeDatabase(path) }
         model.setQuietMode(false)
         model.resetCompanionLearning()
         model.setCompanionActive(true)
@@ -281,9 +221,9 @@ struct AssistantDecisionHomeTests {
 
     @Test(arguments: ["stop", "background", "quiet"])
     func staleAwaitCannotPublish(_ event: String) async throws {
-        let gate = DecisionGate()
-        let (path, app, model) = try makeFixture(PausedDecider(gate: gate))
-        defer { clean(path) }
+        let gate = Gate()
+        let (path, app, model) = try makeTestApp(ScriptedDecider([.init(decision: .answer("Late reply"), source: .model)], heldBy: gate))
+        defer { removeDatabase(path) }
         model.setQuietMode(false)
         model.setCompanionActive(true)
         let task = Task { await model.submitTypedRequest("Tell me something") }

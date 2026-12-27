@@ -3,6 +3,7 @@ import Foundation
 import Testing
 @testable import PikoAudio
 @testable import PikoKit
+import PikoTestSupport
 
 @Suite("SessionCoordinator arming", .serialized)
 struct SessionCoordinatorArmingTests {

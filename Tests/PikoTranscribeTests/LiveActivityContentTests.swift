@@ -6,17 +6,9 @@ import PikoKit
 
 @Suite("Live Activity content — pure functions")
 struct LiveActivityContentTests {
-    @Test func wordCountBasic() {
-        #expect(LiveActivityContent.wordCount(in: "hello world") == 2)
-    }
-
-    @Test func wordCountEmptyAndWhitespaceOnly() {
-        #expect(LiveActivityContent.wordCount(in: "") == 0)
-        #expect(LiveActivityContent.wordCount(in: "   ") == 0)
-    }
-
-    @Test func wordCountIrregularWhitespace() {
-        #expect(LiveActivityContent.wordCount(in: "hello   world\tfoo\nbar") == 4)
+    @Test(arguments: [("hello world", 2), ("", 0), ("   ", 0), ("hello   world\tfoo\nbar", 4)])
+    func wordCount(text: String, words: Int) {
+        #expect(LiveActivityContent.wordCount(in: text) == words)
     }
 
     @Test func placeholderLevelsHasEightEntries() {
