@@ -19,6 +19,17 @@ public actor EarlyThinking: AssistantDeciding, NoteAnswering {
         let started = ContinuousClock.now
         let note: Task<NoteAnswer.Found?, Never>?
         let decision: Task<DecisionResult, any Error>
+
+        func cancel() {
+            note?.cancel()
+            decision.cancel()
+        }
+
+        /// A final "?" belongs in a message they dictated. A final "." says nothing new.
+        func hasTheWordsOfAnAction(_ request: String) -> Bool {
+            let ending = CharacterSet.whitespacesAndNewlines.union(.init(charactersIn: "."))
+            return text.trimmingCharacters(in: ending) == request.trimmingCharacters(in: ending)
+        }
     }
 
     private let decider: any AssistantDeciding
@@ -36,7 +47,7 @@ public actor EarlyThinking: AssistantDeciding, NoteAnswering {
     public nonisolated var usesOnDeviceModel: Bool { decider.usesOnDeviceModel }
 
     public func start(_ text: String, context: DecisionContext, tools: [ToolDescriptor], now: Date) {
-        draft?.decision.cancel()
+        draft?.cancel()
         // One after the other, as a finished request does it, so the two never compete for the model.
         let note = NoteAnswer.isQuestion(text) ? Task { [notes] in await notes.note(answering: text, asking: nil) } : nil
         let decision = Task { [decider] in
@@ -63,16 +74,20 @@ public actor EarlyThinking: AssistantDeciding, NoteAnswering {
                 early.decision.cancel()
             }
             try Task.checkCancellation()
-            // The closing "?" may still be missing from a message they dictated, so actions use the final words.
-            if let reply, early.text == request || !reply.isAction { return reply }
+            if let reply, !reply.isAction || early.hasTheWordsOfAnAction(request) { return reply }
         }
-        early?.decision.cancel()
+        early?.cancel()
         return try await decider.decide(request, context: context, tools: tools, now: now)
     }
 
+    /// The draft for these words. A draft for other words is stopped, or it would slow the real reply.
     private func fresh(_ text: String) -> Draft? {
         guard let draft, SpokenRequest.isSame(draft.text, text),
-              draft.started.duration(to: .now) < shelfLife else { return nil }
+              draft.started.duration(to: .now) < shelfLife else {
+            draft?.cancel()
+            draft = nil
+            return nil
+        }
         return draft
     }
 }

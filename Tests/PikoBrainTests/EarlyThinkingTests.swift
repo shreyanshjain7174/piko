@@ -47,13 +47,36 @@ struct EarlyThinkingTests {
         #expect(await asked.requests == ["Text Sam I am late", said])
     }
 
-    @Test("An action is planned from the finished words, so a message keeps its question mark")
-    func actionsWait() async throws {
+    @Test("A closing full stop keeps the early plan; a question mark belongs in the message, so it is planned again",
+          arguments: [(".", 1), ("?", 2)])
+    func actions(closing: String, plans: Int) async throws {
         let asked = Asked()
         let thinking = thinking(asked)
         await thinking.start("Text Sam are you coming", context: .init(), tools: [], now: .now)
-        _ = try await thinking.decide("Text Sam are you coming?", context: .init(), tools: [], now: .now)
-        #expect(await asked.requests == ["Text Sam are you coming", "Text Sam are you coming?"])
+        _ = try await thinking.decide("Text Sam are you coming" + closing, context: .init(), tools: [], now: .now)
+        #expect(await asked.requests.count == plans)
+    }
+
+    @Test("A wrong guess is stopped, so it does not slow the real reply", .timeLimit(.minutes(1)))
+    func stopsAWrongGuess() async throws {
+        struct Slow: AssistantDeciding {
+            let started: AsyncStream<Void>.Continuation, stopped: AsyncStream<Void>.Continuation
+            func decide(_ request: String, context: DecisionContext, tools: [ToolDescriptor],
+                        now: Date) async throws -> DecisionResult {
+                if request == "Can you help me plan" {
+                    started.yield()
+                    do { try await Task.sleep(for: .seconds(600)) } catch { stopped.yield() }
+                }
+                return .init(decision: .answer("Sure"), source: .model)
+            }
+        }
+        let started = AsyncStream<Void>.makeStream(), stopped = AsyncStream<Void>.makeStream()
+        let thinking = EarlyThinking(decider: Slow(started: started.continuation, stopped: stopped.continuation),
+                                     notes: NoteAnswer(closest: { _, _ in [] }, pick: { _, _ in nil }))
+        await thinking.start("Can you help me plan", context: .init(), tools: [], now: .now)
+        for await _ in started.stream { break }
+        _ = try await thinking.decide("Can you help me plan my weekend?", context: .init(), tools: [], now: .now)
+        for await _ in stopped.stream { break }
     }
 
     @Test("A note that surely answers the question spares the reply")
