@@ -116,6 +116,15 @@ struct ExplicitActionFallbackTests {
         }
     }
 
+    @Test(arguments: ["Save a note Dr. Mehta said to cut down on salt", "Make a note lunch was Rs 4,218 at Toit",
+                      "Save a note tea costs 4.50 now"])
+    func aDotOrCommaInsideANoteDoesNotCutIt(request: String) async throws {
+        let result = try await decide(request, .init(kind: "act", reply: "Saved", steps: []))
+        guard case .act(let calls) = result.decision else { Issue.record("\(request) was not filed: \(result)"); return }
+        #expect(calls.map(\.tool) == [ToolName.note])
+        #expect(calls.map(\.text) == [request + "."])
+    }
+
     @Test func realReminderStillActs() async throws {
         let result = try await decide("Remind me to call mum", .init(kind: "act", reply: "", steps: [
             .init(tool: ToolName.reminder, text: "Call mum", when: nil),

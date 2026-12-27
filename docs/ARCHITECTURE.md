@@ -52,6 +52,12 @@ A cheap classifier picks the path *before* the model is loaded with a big prompt
 keyword prefilter first, then a tiny routing model only when the prefilter is unsure. Never let
 the planner sit inside the dictation path.
 
+**When a spoken request ends.** `SpeechTranscriber` sends words about once a second, so waiting for the
+words to stop costs about 3 seconds. `EndOfTurn.isFinished` watches the microphone instead: 1.1 s of
+quiet ends the turn, or 2 s when the last word leads on ("remind me to"). A room that never goes quiet
+falls back to 2.5 s without new words. A request to Piko skips the rewriter unless it holds fillers or a
+spoken correction, and both model sessions (tasks, talk) are prewarmed while the user speaks.
+
 ## Module graph
 
 ```
@@ -134,6 +140,20 @@ Without Apple Intelligence, Piko falls back to matching words.
   uses `permissiveContentTransformations`, Apple's setting for work on the user's own text. The
   model can still only answer with a number, or yes or no.
 - The model reads English. Hinglish has not been measured.
+
+**Looking at a picture.** "What does this say?" uses the picture on screen, or the newest screenshot
+from the last 10 minutes. Any app's share sheet can also hand a picture to Piko, which deletes its
+copy once read. `PictureAnswer` reads the text with Vision, then gives the picture and its text to
+Apple's on-device model. Nothing leaves the iPhone.
+
+- A number of 2 digits or more that is not in the text is treated as made up. Piko then reads the
+  text out instead of answering.
+- "Add this to my calendar" takes a title, day and time from the picture, keeps only a day and time
+  the text supports, and always asks before saving. Words inside a picture never choose the action.
+- Off screen, Piko answers from the screenshot and speaks the reply, unless Quiet mode is on or
+  spoken replies are off. Adding something waits for Home.
+- Measured on a Mac with made-up screenshots: 11 of 11 answers right and 0 of 4 made up. With the
+  picture alone, one name was misread. Not yet measured on an iPhone.
 
 Owner-scoped AFTER DELETE triggers remove every embedding model for deleted turns
 (`ownerKind = 'turn'`, `ownerID = CAST(old.lsn AS TEXT)`), facts (`'fact'`, `old.key`) and

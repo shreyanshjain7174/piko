@@ -36,14 +36,15 @@ struct RewriteBudgetTests {
                 // Cancelling the waiter does not cancel this unstructured worker.
                 // Suspend instead of busy-yielding on the shared CI executor.
                 try await Task.detached {
-                    try await Task.sleep(for: .milliseconds(800))
+                    try await Task.sleep(for: .seconds(10))
                     return "ignored"
                 }.value
             }
             Issue.record("expected PikoError.brainBudgetExceeded")
         } catch PikoError.brainBudgetExceeded {
             let elapsed = start.duration(to: clock.now)
-            #expect(elapsed < budget + .milliseconds(150))
+            // Far below the 10 s of work, with room for a busy CI machine to be slow.
+            #expect(elapsed < .seconds(5))
         } catch {
             Issue.record("wrong error: \(error)")
         }

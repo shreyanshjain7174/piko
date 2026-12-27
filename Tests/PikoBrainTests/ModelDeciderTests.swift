@@ -88,7 +88,7 @@ private actor DecisionProbe {
             guard case .unknown(let message) = result.decision else {
                 Issue.record("general request must not be filed"); continue
             }
-            #expect(message.lowercased().contains("model"))
+            #expect(message == "I can't think that through right now. Please try again in a moment.")
             #expect(result.source == .rules(reason: "Model unavailable: deviceNotEligible"))
         }
     }

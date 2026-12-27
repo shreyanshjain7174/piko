@@ -6,6 +6,11 @@ import PikoKit
 @available(iOS 26.0, *)
 enum FoundationModelsInference {
     static func run(instructions: String, prompt: String) async throws -> String {
+        // Fresh local session per call. Not retained after return or timeout.
+        try await run(prompt, in: LanguageModelSession(instructions: instructions))
+    }
+
+    static func run(_ prompt: String, in session: LanguageModelSession) async throws -> String {
         let model = SystemLanguageModel.default
         switch model.availability {
         case .available:
@@ -23,8 +28,6 @@ enum FoundationModelsInference {
             }
         }
         do {
-            // Fresh local session per call. Not retained after return or timeout.
-            let session = LanguageModelSession(instructions: instructions)
             let options = GenerationOptions(sampling: .greedy)
             let response = try await session.respond(to: prompt, options: options)
             return response.content.trimmingCharacters(in: .whitespacesAndNewlines)

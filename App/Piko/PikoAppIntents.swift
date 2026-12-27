@@ -151,6 +151,7 @@ enum PikoIntentRunner {
         calendar: (any CalendarContext)? = nil,
         authorization: [ToolPermission: ToolAuthorization] = OffScreenAuthorization.current(),
         now: Date = .now,
+        look: (@MainActor (String, LookRequest) async -> String)? = nil,
         island: @MainActor (AssistantIslandStatus) -> Void = { _ in },
         queueForHome: @MainActor (String) -> Void = { _ in }
     ) async throws -> String {
@@ -161,7 +162,7 @@ enum PikoIntentRunner {
             let (reply, status) = try await respond(to: cleaned, memory: memory, notes: notes, asking: asking,
                                                     decider: decider,
                                                     harness: harness, grants: grants, calendar: calendar,
-                                                    authorization: authorization, now: now)
+                                                    authorization: authorization, now: now, look: look)
             if LiveActivityContent.queuesForHome(status) { queueForHome(cleaned) }
             island(status)
             return reply
@@ -181,8 +182,15 @@ enum PikoIntentRunner {
         grants: ToolGrants,
         calendar: (any CalendarContext)?,
         authorization: [ToolPermission: ToolAuthorization],
-        now: Date
+        now: Date,
+        look: (@MainActor (String, LookRequest) async -> String)?
     ) async throws -> (String, AssistantIslandStatus) {
+        if let look, let request = LookRequest.parse(cleaned) {
+            // Adding something needs a yes, which only Home can ask for.
+            guard request.wish == .answer else { return ("Open Piko to add it.", LiveActivityContent.confirmStatus) }
+            return (await look(cleaned, request), LiveActivityContent.answerStatus)
+        }
+
         // A photo has to be seen, so Home looks for it once Piko is open.
         if MomentQuery.parse(cleaned) != nil {
             return ("Open Piko and I'll show you.", LiveActivityContent.finishStatus)
@@ -350,6 +358,7 @@ struct AskPikoIntent: AppIntent {
             harness: app.harness,
             grants: ToolGrantsStore().load(),
             calendar: EventKitCalendar(),
+            look: { await app.answerFromScreenshot($0, $1) },
             island: { app.showOffScreenTurn($0) },
             queueForHome: { app.queueAskForHome($0) }
         )

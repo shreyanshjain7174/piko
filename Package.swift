@@ -72,6 +72,7 @@ let package = Package(
                 "PhotoRecall.swift",
                 "MomentCard.swift",
                 "PhotoPeopleView.swift",
+                "PictureLook.swift",
                 "AlwaysListening.swift",
                 "Info.plist",
                 "Piko.entitlements",

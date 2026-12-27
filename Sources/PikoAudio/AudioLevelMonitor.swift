@@ -8,6 +8,8 @@ import PikoKit
 @MainActor
 public final class AudioLevelMonitor: ObservableObject {
     @Published public private(set) var level: Double = 0
+    /// When the microphone last heard something above the noise gate in this capture.
+    private(set) var lastSoundAt: Date?
 
     public struct Reading: Sendable {
         let rms: Double
@@ -50,13 +52,15 @@ public final class AudioLevelMonitor: ObservableObject {
         previousTime = nil
         lastPublication = nil
         level = 0
+        lastSoundAt = nil
         channel?.writeAudioLevel(AudioLevel())
     }
 
-    private func consume(_ reading: Reading) {
+    func consume(_ reading: Reading) {
         let elapsed = previousTime.map { reading.time - $0 } ?? (1.0 / 50)
         previousTime = reading.time
         let smoothed = envelope.process(rms: reading.rms, elapsed: elapsed)
+        if envelope.gateOpen { lastSoundAt = reading.capturedAt }
         // At most 20 small IPC writes per second, independent of the audio sample rate.
         guard lastPublication.map({ reading.time - $0 >= 0.05 }) ?? true else { return }
         lastPublication = reading.time
@@ -86,7 +90,7 @@ public final class AudioLevelMonitor: ObservableObject {
 /// Time-based attack/release stays consistent across buffer sizes and sample rates.
 struct AudioLevelEnvelope {
     private(set) var level = 0.0
-    private var gateOpen = false
+    private(set) var gateOpen = false
 
     mutating func process(rms: Double, elapsed: TimeInterval) -> Double {
         guard elapsed.isFinite, elapsed > 0 else { return level }

@@ -29,19 +29,23 @@ public struct ModelDecider: AssistantDeciding {
 
     public typealias Generate = @Sendable (_ instructions: String, _ prompt: String,
                                            _ offeredTools: [ToolDescriptor]) async throws -> Draft
+    public typealias Converse = @Sendable (_ instructions: String, _ prompt: String) async throws -> String
 
     /// Long enough for a cold on-device model load; short enough that the Island never sits on
     /// "Thinking" for minutes.
     public static let defaultDeadline: Duration = .seconds(20)
 
     private let generate: Generate
+    private let talk: Converse?
     private let deadline: Duration
     private let fastPath: Bool
     private let fallback = OrganizerPlanner(organizer: RuleOrganizer())
 
-    public init(generate: Generate? = nil, deadline: Duration = ModelDecider.defaultDeadline,
-                fastPath: Bool = true) {
+    /// Without `talk`, a decider given its own `generate` sends everything through that.
+    public init(generate: Generate? = nil, talk: Converse? = nil,
+                deadline: Duration = ModelDecider.defaultDeadline, fastPath: Bool = true) {
         self.generate = generate ?? Self.defaultGenerate
+        self.talk = talk ?? (generate == nil ? Self.defaultTalk : nil)
         self.deadline = deadline
         self.fastPath = fastPath
     }
@@ -49,7 +53,7 @@ public struct ModelDecider: AssistantDeciding {
     public func decide(_ request: String, context: DecisionContext = .init(),
                        tools: [ToolDescriptor], now: Date) async throws -> DecisionResult {
         try Task.checkCancellation()
-        let current = request.trimmingCharacters(in: .whitespacesAndNewlines)
+        let current = WakePhrase.droppingLeadingCall(request).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !current.isEmpty, !PlanRepair.isFillerOnly(current) else {
             return .init(decision: .unknown("What would you like me to do or answer?"),
                          source: .rules(reason: "Empty request"))
@@ -68,6 +72,10 @@ public struct ModelDecider: AssistantDeciding {
                                          reason: "Parser fast path") {
                 return parsed
             }
+        }
+        if let talk, context.pendingClarification == nil, !Self.isActionRequest(current),
+           !Talk.isAboutTheUser(current) {
+            return try await converse(current, context: context, offered: input.offered, now: now, talk: talk)
         }
         let draft: Draft
         do {
@@ -141,12 +149,28 @@ public struct ModelDecider: AssistantDeciding {
         return result
     }
 
+    private func converse(_ said: String, context: DecisionContext, offered: [ToolDescriptor],
+                          now: Date, talk: @escaping Converse) async throws -> DecisionResult {
+        let instructions = Talk.instructions(for: context.personality, tools: offered)
+        let prompt = Talk.prompt(said, context: context, now: now)
+        do {
+            let reply = try await GenerationDeadline.run(deadline) { try await talk(instructions, prompt) }
+            guard let spoken = Talk.spoken(reply) else { return invalidModel() }
+            return .init(decision: .answer(spoken), source: .model)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            try Task.checkCancellation()
+            return .init(decision: .unknown(Self.cannotThink), source: .rules(reason: Self.failureReason(error)))
+        }
+    }
+
     private func ruleFallback(_ current: String, input: DecisionPrompt.Input,
                               now: Date, reason: String) async throws -> DecisionResult {
         try Task.checkCancellation()
         // Only explicit filing/reminder commands may enter the legacy rule planner.
         guard let ruleRequest = Self.ruleRequest(current), !input.offered.isEmpty else {
-            return .init(decision: .unknown("I can't answer that without my on-device model right now."),
+            return .init(decision: .unknown(Self.cannotThink),
                          source: .rules(reason: reason))
         }
         // OrganizerPlanner historically substitutes a note when a reminder/journal tool is
@@ -160,7 +184,7 @@ public struct ModelDecider: AssistantDeciding {
             }
             return input.offered.contains(where: { $0.name == expected })
         }) else {
-            return .init(decision: .unknown("I can't safely handle that without my on-device model right now."),
+            return .init(decision: .unknown(Self.cannotThink),
                          source: .rules(reason: reason))
         }
         let calls = try await fallback.plan(ruleRequest, tools: input.offered, now: now)
@@ -170,7 +194,7 @@ public struct ModelDecider: AssistantDeciding {
                   input.offered.contains(where: { $0.name == call.tool })
                       && !call.tool.lowercased().hasPrefix("memory.")
               }) else {
-            return .init(decision: .unknown("I can't safely handle that without my on-device model right now."),
+            return .init(decision: .unknown(Self.cannotThink),
                          source: .rules(reason: reason))
         }
         return .init(decision: .act(calls), source: .rules(reason: reason))
@@ -369,7 +393,7 @@ public struct ModelDecider: AssistantDeciding {
             let text = clause.lowercased()
             return !text.hasPrefix("remind me what") && leads.contains(where: text.hasPrefix)
         }) else { return nil }
-        return lowered
+        return strippedWrappers(request)   // As said: names keep their capitals.
     }
 
     // MARK: - Strict phone-command parser fallback
@@ -625,17 +649,29 @@ public struct ModelDecider: AssistantDeciding {
         }
     }
 
+    private static let cannotThink = "I can't think that through right now. Please try again in a moment."
     private static let invalidModelReason = "Invalid model decision"
     private static let invalidModelSource = EngineSource.rules(reason: invalidModelReason)
 
     private func invalidModel() -> DecisionResult {
-        .init(decision: .unknown("I couldn't safely interpret the on-device model's response. Please try again."),
+        .init(decision: .unknown("Sorry, I didn't get that. Could you say it another way?"),
               source: Self.invalidModelSource)
     }
 
     private func invalidInput(_ reason: String) -> DecisionResult {
         .init(decision: .unknown("This request is too long to decide safely. Please shorten it."),
               source: .rules(reason: reason))
+    }
+
+    /// Free speech from the iPhone's own model, with nothing kept between turns.
+    public static let defaultTalk: Converse = { instructions, prompt in
+        #if os(iOS)
+        if #available(iOS 26.0, *) {
+            return try await FoundationModelsInference.run(
+                prompt, in: DecisionModelWarmer.shared.takeOrCreateTalkSession(instructions: instructions))
+        }
+        #endif
+        throw PikoError.brainUnavailable("Foundation Models requires iOS 26")
     }
 
     private static let defaultGenerate: Generate = { instructions, prompt, _ in
@@ -676,7 +712,7 @@ enum DecisionPrompt {
         For answer, ask or unknown, return no steps. For act, return an empty reply.
         """
 
-    private static func tone(for personality: PikoPersonality) -> String {
+    static func tone(for personality: PikoPersonality) -> String {
         switch personality {
         case .warm: "warm and playful"
         case .calm: "calm and gentle"
@@ -743,7 +779,7 @@ enum DecisionPrompt {
         return Input(instructions: instructions, prompt: prompt, grounding: grounding, offered: offered)
     }
 
-    private static func actionTools(_ tools: [ToolDescriptor]) -> [ToolDescriptor] {
+    static func actionTools(_ tools: [ToolDescriptor]) -> [ToolDescriptor] {
         var seen: Set<String> = []
         return tools.filter { tool in
             tool.risk != .read && tool.name != ToolName.remember && tool.name != ToolName.forget

@@ -35,8 +35,14 @@ enum PlanRepair {
     /// with the clause they correct; short labels ("app idea") stay with what follows.
     static func clauses(_ request: String) -> [String] {
         let separators = CharacterSet(charactersIn: ".!?;,")
+        // "Dr. Mehta", "Rs 4,218" and "4.50" hold no pause.
+        let request = request
+            .replacingOccurrences(of: #"\b(dr|mr|mrs|ms|prof)\.(?=\s)"#, with: "$1", options: [.regularExpression, .caseInsensitive])
+            .replacingOccurrences(of: #"(?<=\d),(?=\d{3}\b)"#, with: "", options: .regularExpression)
         var pieces: [String] = []
-        for part in request.components(separatedBy: separators) {
+        let parts = request.replacingOccurrences(of: #"(?<=\d)\.(?=\d)"#, with: "\u{2024}", options: .regularExpression)
+            .components(separatedBy: separators).map { $0.replacingOccurrences(of: "\u{2024}", with: ".") }
+        for part in parts {
             for piece in part.components(separatedBy: " and ") {
                 var trimmed = piece.trimmingCharacters(in: .whitespacesAndNewlines)
                 for join in leadingJoins where trimmed.lowercased().hasPrefix(join) {

@@ -240,7 +240,9 @@ public final class CaptureCoordinator {
         let start = clock.now
         let shipped: String
         do {
-            shipped = try await brain.rewrite(finalText, profile: profile, lexicon: [], examples: [])
+            // Dictation is typed for others to read. A request to Piko should not wait for a rewrite.
+            shipped = lastCaptureFromKeyboard || SpokenRequest.needsTidying(finalText)
+                ? try await brain.rewrite(finalText, profile: profile, lexicon: [], examples: []) : finalText
         } catch {
             guard epoch == sessionEpoch else { return }
             shipped = finalText

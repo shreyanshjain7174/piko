@@ -2,7 +2,7 @@ import Testing
 @testable import PikoKit
 
 struct WakePhraseTests {
-    @Test(arguments: ["Hey Piko", "hey, piko.", "Hey Pico!", "okay Peeko", "so I said hey Piko"])
+    @Test(arguments: ["Hey Piko", "hey, piko.", "Hey Pico!", "okay Peeko", "Hey, Biko", "so I said hey Piko"])
     func calledWithNothingAfter(heard: String) {
         #expect(WakePhrase.request(in: heard) == "")
     }
@@ -18,5 +18,14 @@ struct WakePhraseTests {
     @Test(arguments: ["", "Piko is a nice name", "they picked it", "hey Pikolo", "they Piko", "hey, pick one"])
     func notCalled(heard: String) {
         #expect(WakePhrase.request(in: heard) == nil)
+    }
+
+    @Test(arguments: [
+        ("Hey Piko, set a 10 minute timer", "set a 10 minute timer"),
+        ("Hey, Biko", "Hey, Biko"),
+        ("Remind me to say hey Piko to Sam", "Remind me to say hey Piko to Sam"),
+    ])
+    func onlyACallAtTheStartIsDropped(said: String, request: String) {
+        #expect(WakePhrase.droppingLeadingCall(said) == request)
     }
 }

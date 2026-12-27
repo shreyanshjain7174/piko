@@ -95,10 +95,14 @@ import FoundationModels
 public actor DecisionModelWarmer {
     public static let shared = DecisionModelWarmer()
 
-    private var cache: DecisionSessionCache<LanguageModelSession>
+    private var cache = DecisionModelWarmer.makeCache()
+    /// Talk has its own instructions, and which of the two is needed is only known once they have spoken.
+    private var talkCache = DecisionModelWarmer.makeCache()
 
-    private init() {
-        cache = DecisionSessionCache(
+    private init() {}
+
+    private static func makeCache() -> DecisionSessionCache<LanguageModelSession> {
+        DecisionSessionCache(
             isAvailable: {
                 if case .available = SystemLanguageModel.default.availability {
                     return true
@@ -119,12 +123,15 @@ public actor DecisionModelWarmer {
     /// Re-warms immediately once consumed or when instructions change, and skips when unavailable.
     @discardableResult
     public func prewarm(personality: PikoPersonality, tools: [ToolDescriptor]) -> Bool {
-        cache.prewarm(personality: personality, tools: tools)
+        prewarmWithOutcome(personality: personality, tools: tools) == .fired
     }
 
-    /// Prewarms one decision session and reports whether it fired or why it was skipped.
+    /// Prewarms one decision session and one for talk, and reports whether it fired or why it was skipped.
     public func prewarmWithOutcome(personality: PikoPersonality, tools: [ToolDescriptor]) -> DecisionPrewarmOutcome {
-        cache.prewarmWithOutcome(personality: personality, tools: tools)
+        _ = talkCache.prewarmWithOutcome(
+            instructions: Talk.instructions(for: personality, tools: DecisionPrompt.actionTools(tools)),
+            promptPrefix: "")
+        return cache.prewarmWithOutcome(personality: personality, tools: tools)
     }
 
     /// Non-blocking entry point for `@MainActor` UI and capture hooks.
@@ -137,6 +144,10 @@ public actor DecisionModelWarmer {
 
     func takeOrCreateSession(instructions: String) -> (session: LanguageModelSession, reused: Bool) {
         cache.takeOrCreateWithStatus(instructions: instructions)
+    }
+
+    func takeOrCreateTalkSession(instructions: String) -> LanguageModelSession {
+        talkCache.takeOrCreateWithStatus(instructions: instructions).session
     }
 }
 #endif

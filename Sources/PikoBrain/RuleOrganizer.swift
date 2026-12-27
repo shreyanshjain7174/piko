@@ -44,8 +44,14 @@ public struct RuleOrganizer: Organizer {
 
     static func clauses(in text: String) -> [String] {
         var clauses: [String] = []
-        text.enumerateSubstrings(in: text.startIndex..., options: .bySentences) { sentence, _, _, _ in
-            guard let sentence else { return }
+        var opening = ""
+        text.enumerateSubstrings(in: text.startIndex..., options: .bySentences) { found, _, _, _ in
+            guard let found else { return }
+            let sentence = opening + found
+            // "Ask Dr. Mehta" is one sentence, though the system ends it at "Dr."
+            let endsInTitle = sentence.range(of: #"\b(dr|mr|mrs|ms|prof)\.\s*$"#, options: [.regularExpression, .caseInsensitive]) != nil
+            opening = endsInTitle ? sentence : ""
+            if endsInTitle { return }
             var current = ""
             for fragment in sentence.split(separator: ",", omittingEmptySubsequences: true) {
                 var piece = fragment.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -54,12 +60,12 @@ public struct RuleOrganizer: Organizer {
                     clauses.append(current)
                     current = piece
                 } else {
-                    let raw = fragment.trimmingCharacters(in: .whitespacesAndNewlines)
-                    current = current.isEmpty ? piece : current + ", " + raw
+                    current = current.isEmpty ? piece : current + "," + fragment   // "4,218" stays as it is
                 }
             }
             if !current.isEmpty { clauses.append(current) }
         }
+        if !opening.isEmpty { clauses.append(opening) }
         return clauses
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines.union(.init(charactersIn: ".!?"))) }
             .filter { !$0.isEmpty }

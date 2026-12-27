@@ -89,6 +89,13 @@ targets:
           - CFBundleURLName: dev.shreyansh.Piko
             CFBundleURLSchemes: [piko]
         NSSupportsLiveActivities: true
+        # "Open in Piko" in the share sheet of any app that has a picture. Piko gets a copy.
+        LSSupportsOpeningDocumentsInPlace: false
+        CFBundleDocumentTypes:
+          - CFBundleTypeName: Picture
+            CFBundleTypeRole: Viewer
+            LSHandlerRank: Alternate
+            LSItemContentTypes: [public.image]
     entitlements:
       path: Piko/Piko.entitlements
       properties:

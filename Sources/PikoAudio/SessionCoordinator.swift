@@ -26,6 +26,11 @@ public final class SessionCoordinator: ArmedSession {
         }
     }
 
+    /// How long the microphone has been quiet in this capture; nil until it has heard something.
+    public var quietFor: TimeInterval? {
+        audioLevelMonitor.lastSoundAt.map { Date.now.timeIntervalSince($0) }
+    }
+
     private var sessionEpoch = 0
     public private(set) var currentPhase: SessionPhase = .idle
     private var heartbeatTask: Task<Void, Never>?
