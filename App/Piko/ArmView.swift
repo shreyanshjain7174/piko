@@ -800,12 +800,18 @@ final class HomeViewModel: ObservableObject {
         pauseWatch?.cancel()
         let started = Date()
         pauseWatch = Task { [weak self] in
+            var early = EarlyStart()
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(100))
                 guard let self, !Task.isCancelled, self.app.session.currentPhase == .capturing else { return }
                 let heard = !self.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 let quiet = Date().timeIntervalSince(self.lastDraftChange)
                 let waited = Date().timeIntervalSince(started)
+                switch early.next(self.text, micQuietFor: self.app.session.quietFor, wordsQuietFor: quiet) {
+                case .think: Task { [text = self.text] in await self.thinkEarly(text) }
+                case .sayingMore: self.prewarmDecisionModel()
+                case nil: break
+                }
                 if EndOfTurn.isFinished(self.text, micQuietFor: self.app.session.quietFor)
                     || (heard && quiet >= EndOfTurn.pause) || (!heard && waited >= (self.isFollowUp ? 6 : 10)) {
                     await self.app.captureCoordinator.stopCapture()
@@ -1040,24 +1046,37 @@ final class HomeViewModel: ObservableObject {
         if let origin, origin.role != .user || origin.session != result.id || origin.text != result.shipped {
             throw PikoError.storageUnavailable
         }
+        let facts = try await savedFacts(for: request) { self.isCurrent(requestID, session: session) }
+        return DecisionContext(facts: facts, recent: session != nil && session == voiceSession.owner
+                               ? voiceSession.recent : [], personality: companionPreferences.personality)
+    }
+
+    private func savedFacts(for request: String, stillWanted: () -> Bool) async throws -> [MemoryFact] {
         let keywords = Array(RecallQuery.keywords(from: request).prefix(4))
         var facts: [MemoryFact] = []
         if keywords.isEmpty {
             // Still test the throwing read path instead of silently treating a broken store as empty.
             _ = try await app.memory.facts(matching: nil, limit: 1)
-            guard isCurrent(requestID, session: session) else { throw CancellationError() }
+            guard stillWanted() else { throw CancellationError() }
         }
         for keyword in keywords {
             let matches = try await app.memory.facts(matching: keyword, limit: 5)
-            guard isCurrent(requestID, session: session) else { throw CancellationError() }
+            guard stillWanted() else { throw CancellationError() }
             for fact in matches where !facts.contains(where: { $0.key == fact.key }) {
                 facts.append(fact)
                 if facts.count == 5 { break }
             }
             if facts.count == 5 { break }
         }
-        return DecisionContext(facts: facts, recent: session != nil && session == voiceSession.owner
-                               ? voiceSession.recent : [], personality: companionPreferences.personality)
+        return facts
+    }
+
+    /// They paused, so start on the reply. A request that continues something on screen waits for its end.
+    func thinkEarly(_ text: String) async {
+        guard !conversation.isWaiting, proposalCard == nil, clarification == nil, shownMoments == nil, lookedAt == nil,
+              let facts = try? await savedFacts(for: text, stillWanted: { !Task.isCancelled }) else { return }
+        await app.thinkEarly(text, context: DecisionContext(
+            facts: facts, recent: voiceSession.recent, personality: companionPreferences.personality))
     }
 
     private func quotedHistory(for result: CaptureResult, requestID: UUID,

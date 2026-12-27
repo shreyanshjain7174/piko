@@ -69,6 +69,18 @@ struct EndOfTurnTests {
         #expect(!EndOfTurn.isFinished("Hello", micQuietFor: nil))
     }
 
+    @Test("A reply is started at the first pause, once, and given up when they say more")
+    func earlyStart() {
+        var early = EarlyStart()
+        // The last words are still on their way.
+        #expect(early.next("What can you do", micQuietFor: 0.5, wordsQuietFor: 0.8) == nil)
+        #expect(early.next("Remind me to", micQuietFor: 0.5, wordsQuietFor: 0) == nil)
+        #expect(early.next("Tell me a joke", micQuietFor: 0.5, wordsQuietFor: 0) == .think)
+        #expect(early.next("Tell me a joke.", micQuietFor: 0.6, wordsQuietFor: 0) == nil)
+        #expect(early.next("Tell me a joke about cats", micQuietFor: 0, wordsQuietFor: 0) == .sayingMore)
+        #expect(early.next("Tell me a joke about cats", micQuietFor: 0.5, wordsQuietFor: 0.1) == .think)
+    }
+
     @Test("Only fillers and spoken corrections are tidied", arguments: [
         ("What can you do for me?", false), ("um call mom", true),
         ("Remind me at 5, no wait, 6", true), ("Text Sam I'm on my way", false), ("Summer umbrella", false),

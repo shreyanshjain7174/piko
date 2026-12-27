@@ -5,6 +5,7 @@ import PikoBrain
 import PikoBridge
 import PikoKit
 import PikoMemory
+import PikoPhotos
 import PikoTranscribe
 import UIKit
 
@@ -39,7 +40,6 @@ final class AppComposition {
     public let captureCoordinator: CaptureCoordinator
     public let liveActivityController: LiveActivityController
     public let memory: any Memory
-    let noteAnswer: NoteAnswer
     let pictureAnswer: PictureAnswer
     /// Speaks the reply to a turn that ran off screen. Home has its own.
     private let speaker = Speaker()
@@ -53,7 +53,9 @@ final class AppComposition {
     let photos = PhotoRecall()
     let alwaysListening: AlwaysListening
     let planner: any Planner = ModelPlanner()
-    let decider: any AssistantDeciding
+    private let thinking: EarlyThinking
+    var decider: any AssistantDeciding { thinking }
+    var noteAnswer: any NoteAnswering { thinking }
     private let testHarness: ToolHarness?
     private(set) lazy var harness = testHarness ?? ToolHarness(
         tools: AssistantTools.all(memory: memory, items: items, reminders: reminders))
@@ -110,7 +112,6 @@ final class AppComposition {
                  pickNote: @escaping NoteAnswer.Pick = NoteAnswer.pickOnDevice,
                  pictureAnswer: PictureAnswer = PictureAnswer(),
                  turnAppendBeforeCommit: (@Sendable () -> Void)? = nil) throws {
-        self.decider = decider
         self.testHarness = harness
         guard let channel = DarwinChannel() else { throw PikoError.sharedContainerUnavailable }
         self.channel = channel
@@ -153,7 +154,7 @@ final class AppComposition {
         publishingMemory = publisher
         let memory: any Memory = publisher
         self.memory = memory
-        noteAnswer = NoteAnswer(memory: memory, pick: pickNote)
+        thinking = EarlyThinking(decider: decider, notes: NoteAnswer(memory: memory, pick: pickNote))
         self.pictureAnswer = pictureAnswer
         turnRecorder = AssistantTurnRecorder(
             memory: publisher,
@@ -456,6 +457,18 @@ final class AppComposition {
         }
     }
 
+    /// Starts on the reply to a request that may not be finished yet, unless it will not need the model.
+    func thinkEarly(_ text: String, context: DecisionContext) async {
+        guard !SpokenRequest.needsTidying(text), LookRequest.parse(text) == nil, MomentQuery.parse(text) == nil,
+              PersonalIntent.parse(text) == nil, !ContextAnswer.recognizes(text),
+              await brain.route(text) != .recall, !Task.isCancelled else { return }
+        await thinking.start(text, context: context, tools: harness.actionDescriptors, now: .now)
+    }
+
+    func thinkEarlyOffScreen(_ text: String) async {
+        await thinkEarly(text, context: await PikoIntentRunner.boundedContext(for: text, memory: memory))
+    }
+
     func openPicture(at url: URL) {
         guard let image = PictureInView.opened(url) else { return }
         openedPicture = image
@@ -549,12 +562,19 @@ final class AppComposition {
             let resultBefore = self?.channel.readResult()?.id
             var heardText = ""
             var lastChange = started
+            var early = EarlyStart()
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(100))
                 guard let self, !Task.isCancelled, self.session.currentPhase == .capturing else { return }
                 if let draft = self.channel.readDraft(), draft != baseline, draft.text != heardText {
                     heardText = draft.text
                     lastChange = Date()
+                }
+                switch early.next(heardText, micQuietFor: self.session.quietFor,
+                                  wordsQuietFor: Date().timeIntervalSince(lastChange)) {
+                case .think: Task { [heardText] in await self.thinkEarlyOffScreen(heardText) }
+                case .sayingMore: self.captureCoordinator.onCaptureStarted?()
+                case nil: break
                 }
                 let now = Date()
                 let heard = !heardText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
