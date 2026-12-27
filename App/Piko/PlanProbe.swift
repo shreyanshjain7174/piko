@@ -268,7 +268,8 @@ enum PlanProbe {
                 let report = try await DevelopmentDecisionProbe.run(
                     request,
                     descriptors: descriptors,
-                    now: .now
+                    now: .now,
+                    talk: ModelDecider.defaultTalk
                 ) { instructions, prompt, _ in
                     let draft = try await DevelopmentFoundationModelsDeciding.generate(
                         model: SystemLanguageModel.default,

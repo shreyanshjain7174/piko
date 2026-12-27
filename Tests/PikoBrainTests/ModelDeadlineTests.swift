@@ -58,7 +58,7 @@ struct ModelDeadlineTests {
 
     @Test func plainQuestionTimesOutToUnknown() async throws {
         let result = try await decide("What is the capital of France?")
-        #expect(result == .init(decision: .unknown("I can't answer that without my on-device model right now."),
+        #expect(result == .init(decision: .unknown("I can't think that through right now. Please try again in a moment."),
                                 source: .rules(reason: Self.timedOut)))
     }
 
@@ -66,7 +66,7 @@ struct ModelDeadlineTests {
         let context = DecisionContext(pendingClarification: .init(originalRequest: "Plan my trip",
                                                                   question: "Which airport?"))
         let result = try await decide("Directions to Bengaluru Airport", context: context)
-        #expect(result == .init(decision: .unknown("I can't answer that without my on-device model right now."),
+        #expect(result == .init(decision: .unknown("I can't think that through right now. Please try again in a moment."),
                                 source: .rules(reason: Self.timedOut)))
     }
 

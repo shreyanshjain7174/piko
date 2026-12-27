@@ -69,15 +69,17 @@ public struct DevelopmentDecisionProbe: Sendable {
         overrides: [any PikoTool] = [],
         now: Date = .now,
         fastPath: Bool = false,
+        talk: ModelDecider.Converse? = nil,
         generate: @escaping ModelDecider.Generate
     ) async throws -> Result {
         try await Self(descriptors: descriptors, overrides: overrides, fastPath: fastPath)
-            .run(request, now: now, generate: generate)
+            .run(request, now: now, talk: talk, generate: generate)
     }
 
     public func run(
         _ request: String,
         now: Date = .now,
+        talk: ModelDecider.Converse? = nil,
         generate: @escaping ModelDecider.Generate
     ) async throws -> Result {
         let registeredNames = Set(descriptors.map(\.name))
@@ -99,7 +101,7 @@ public struct DevelopmentDecisionProbe: Sendable {
         }
         let mirroredDescriptors = mirrors.map(\.descriptor)
         let harness = ToolHarness(tools: mirrors.map { $0 })
-        let result = try await ModelDecider(generate: generate, fastPath: fastPath).decide(
+        let result = try await ModelDecider(generate: generate, talk: talk, fastPath: fastPath).decide(
             request,
             context: DecisionContext(),
             tools: mirroredDescriptors,
