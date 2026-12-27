@@ -70,6 +70,29 @@ struct AssistantDecisionHomeTests {
         await model.respond(to: capture)
     }
 
+    /// The early reply only counts if Home and "Hey Piko" ask with exactly the same facts later on.
+    @Test(arguments: [true, false])
+    func aReplyStartedAtThePauseIsTheOneUsed(onHome: Bool) async throws {
+        let fixture = DecisionFixture([.init(decision: .answer("Here is one."), source: .model)])
+        let (path, app, model) = try makeFixture(FixtureDecider(fixture: fixture))
+        defer { clean(path) }
+        await app.memory.record(CaptureResult(raw: "", shipped: "Riya told a joke about cats."))
+        let said = CaptureResult(raw: "", shipped: "Tell me a joke about cats.")
+        if onHome {
+            model.setQuietMode(false)
+            model.setCompanionActive(true)
+            await model.thinkEarly("Tell me a joke about cats")
+            await voice(said.shipped, model: model, app: app)
+            guard case .answer("Here is one.") = model.assistant else { Issue.record("Expected the early reply"); return }
+            model.setCompanionActive(false)
+        } else {
+            await app.thinkEarlyOffScreen("Tell me a joke about cats")
+            await app.memory.record(said)
+            #expect(await app.decideOffScreen(said) == "Here is one.")
+        }
+        #expect(await fixture.requests.map(\.0) == ["Tell me a joke about cats"])
+    }
+
     /// The real sentence model finds the note; only the final choice is scripted.
     @Test(.enabled(if: Bundle.main.url(forResource: "meaning", withExtension: nil) != nil,
                    "run scripts/prepare-meaning-model.py first"))

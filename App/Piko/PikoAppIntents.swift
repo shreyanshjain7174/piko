@@ -82,7 +82,7 @@ enum PikoIntentRunner {
     }
 
     static func searchMemory(_ query: String, memory: any Memory,
-                             notes: NoteAnswer? = nil) async throws -> String {
+                             notes: (any NoteAnswering)? = nil) async throws -> String {
         let cleaned = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleaned.isEmpty else { throw PikoIntentError.emptyInput }
 
@@ -105,7 +105,7 @@ enum PikoIntentRunner {
             }
         }
 
-        if let said = await notes?.note(answering: cleaned) { return said.reply }
+        if let said = await notes?.note(answering: cleaned, asking: nil) { return said.reply }
 
         let keywords = Array(RecallQuery.keywords(from: cleaned).prefix(4))
         var captures: [CaptureResult] = []
@@ -143,7 +143,7 @@ enum PikoIntentRunner {
     static func ask(
         _ request: String,
         memory: any Memory,
-        notes: NoteAnswer? = nil,
+        notes: (any NoteAnswering)? = nil,
         asking: UUID? = nil,
         decider: any AssistantDeciding,
         harness: ToolHarness,
@@ -175,7 +175,7 @@ enum PikoIntentRunner {
     private static func respond(
         to cleaned: String,
         memory: any Memory,
-        notes: NoteAnswer?,
+        notes: (any NoteAnswering)?,
         asking: UUID?,
         decider: any AssistantDeciding,
         harness: ToolHarness,
@@ -219,7 +219,7 @@ enum PikoIntentRunner {
         let said = NoteAnswer.isQuestion(cleaned) ? await notes?.note(answering: cleaned, asking: asking) : nil
         if let said, said.isSure { return (said.reply, LiveActivityContent.answerStatus) }
 
-        let context = await boundedContext(for: cleaned, memory: memory)
+        let context = await boundedContext(for: cleaned, memory: memory, asking: asking)
         let tools = harness.actionDescriptors
         let decision = try await decider.decide(cleaned, context: context, tools: tools, now: now)
 
@@ -277,7 +277,8 @@ enum PikoIntentRunner {
         }
     }
 
-    private static func boundedContext(for request: String, memory: any Memory) async -> DecisionContext {
+    /// `asking` is the request's own entry in the history. It says nothing the request does not.
+    static func boundedContext(for request: String, memory: any Memory, asking: UUID? = nil) async -> DecisionContext {
         let keywords = Array(RecallQuery.keywords(from: request).prefix(4))
         var facts: [MemoryFact] = []
         var history: [CaptureResult] = []
@@ -288,7 +289,7 @@ enum PikoIntentRunner {
                     if facts.count >= 5 { break }
                 }
             }
-            for match in await memory.search(keyword, limit: 5)
+            for match in await memory.search(keyword, limit: 6).filter({ $0.id != asking }).prefix(5)
                 where !history.contains(where: { $0.id == match.id })
             {
                 history.append(match)
