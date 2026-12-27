@@ -550,7 +550,7 @@ final class AppComposition {
             var heardText = ""
             var lastChange = started
             while !Task.isCancelled {
-                try? await Task.sleep(for: .milliseconds(200))
+                try? await Task.sleep(for: .milliseconds(100))
                 guard let self, !Task.isCancelled, self.session.currentPhase == .capturing else { return }
                 if let draft = self.channel.readDraft(), draft != baseline, draft.text != heardText {
                     heardText = draft.text
@@ -558,8 +558,9 @@ final class AppComposition {
                 }
                 let now = Date()
                 let heard = !heardText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                guard EndOfTurn.shouldStop(heard: heard, quietFor: now.timeIntervalSince(lastChange),
-                                           waited: now.timeIntervalSince(started)) else { continue }
+                guard EndOfTurn.isFinished(heardText, micQuietFor: self.session.quietFor)
+                    || EndOfTurn.shouldStop(heard: heard, quietFor: now.timeIntervalSince(lastChange),
+                                            waited: now.timeIntervalSince(started)) else { continue }
                 await self.captureCoordinator.stopCapture()
                 await self.finishBackgroundTurn(after: resultBefore, releaseMicrophone: releaseMicrophone)
                 return

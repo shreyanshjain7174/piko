@@ -38,10 +38,43 @@ struct EndOfTurnTests {
         #expect(EndOfTurn.shouldStop(heard: true, quietFor: EndOfTurn.pause, waited: 4))
     }
 
+    @Test("Words that stall after a thinking pause do not cut the user off")
+    func stalledWordsKeepListening() {
+        #expect(!EndOfTurn.shouldStop(heard: true, quietFor: 2, waited: 4))
+    }
+
     @Test("Silence waits for the timeout, not the pause")
     func silenceWaitsForTimeout() {
         #expect(!EndOfTurn.shouldStop(heard: false, quietFor: 5, waited: 5))
         #expect(EndOfTurn.shouldStop(heard: false, quietFor: 10, waited: EndOfTurn.silenceTimeout))
+    }
+
+    @Test("A whole sentence ends soon after the microphone goes quiet",
+          arguments: ["What can you do for me?", "Set a timer for 10 minutes", "Hey, Biko", "Thank you."])
+    func wholeSentenceEndsSoon(said: String) {
+        #expect(!EndOfTurn.isFinished(said, micQuietFor: 1.0))
+        #expect(EndOfTurn.isFinished(said, micQuietFor: 1.1))
+    }
+
+    @Test("A sentence left hanging gets time to think",
+          arguments: ["Remind me to", "Set a timer for", "Save a note that.", "Call my", "I want, um"])
+    func hangingSentenceWaits(said: String) {
+        #expect(!EndOfTurn.isFinished(said, micQuietFor: 1.9))
+        #expect(EndOfTurn.isFinished(said, micQuietFor: 2))
+    }
+
+    @Test("No words, or a microphone that never went loud, is left to the slower rule")
+    func unknownIsNotFinished() {
+        #expect(!EndOfTurn.isFinished("", micQuietFor: 5))
+        #expect(!EndOfTurn.isFinished("Hello", micQuietFor: nil))
+    }
+
+    @Test("Only fillers and spoken corrections are tidied", arguments: [
+        ("What can you do for me?", false), ("um call mom", true),
+        ("Remind me at 5, no wait, 6", true), ("Text Sam I'm on my way", false), ("Summer umbrella", false),
+    ])
+    func tidying(said: String, needed: Bool) {
+        #expect(SpokenRequest.needsTidying(said) == needed)
     }
 
     @Test("Constant chatter cannot hold the microphone past the cap")

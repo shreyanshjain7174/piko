@@ -667,7 +667,8 @@ public struct ModelDecider: AssistantDeciding {
     public static let defaultTalk: Converse = { instructions, prompt in
         #if os(iOS)
         if #available(iOS 26.0, *) {
-            return try await FoundationModelsInference.run(instructions: instructions, prompt: prompt)
+            return try await FoundationModelsInference.run(
+                prompt, in: DecisionModelWarmer.shared.takeOrCreateTalkSession(instructions: instructions))
         }
         #endif
         throw PikoError.brainUnavailable("Foundation Models requires iOS 26")
@@ -778,7 +779,7 @@ enum DecisionPrompt {
         return Input(instructions: instructions, prompt: prompt, grounding: grounding, offered: offered)
     }
 
-    private static func actionTools(_ tools: [ToolDescriptor]) -> [ToolDescriptor] {
+    static func actionTools(_ tools: [ToolDescriptor]) -> [ToolDescriptor] {
         var seen: Set<String> = []
         return tools.filter { tool in
             tool.risk != .read && tool.name != ToolName.remember && tool.name != ToolName.forget

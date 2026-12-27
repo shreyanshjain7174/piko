@@ -52,6 +52,19 @@ struct CaptureCoordinatorBrainTests {
         }
     }
 
+    @Test @MainActor func aPlainRequestDoesNotWaitForTidying() async throws {
+        try await AudioSessionTestGate.shared.run { @MainActor in
+            let (coordinator, channel, session) = try await makeCoordinator(
+                transcript: "What can you do for me?",
+                brain: CleanBrain(output: "Rewritten.")
+            )
+            await coordinator.stopCapture()
+
+            #expect(channel.readResult()?.shipped == "What can you do for me?")
+            await session.disarm()
+        }
+    }
+
     @Test @MainActor func budgetExceededShipsRawAndDoesNotThrow() async throws {
         try await AudioSessionTestGate.shared.run { @MainActor in
             let (coordinator, channel, session) = try await makeCoordinator(
@@ -116,7 +129,7 @@ struct CaptureCoordinatorBrainTests {
     @Test @MainActor func brainMSIsGreaterThanZeroAfterMeasurableRewrite() async throws {
         try await AudioSessionTestGate.shared.run { @MainActor in
             let (coordinator, channel, session) = try await makeCoordinator(
-                transcript: "time me",
+                transcript: "um time me",
                 brain: DelayedCleanBrain(output: "Time me.", delay: .milliseconds(20))
             )
             await coordinator.stopCapture()

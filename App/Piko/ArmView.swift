@@ -801,21 +801,19 @@ final class HomeViewModel: ObservableObject {
         let started = Date()
         pauseWatch = Task { [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(for: .milliseconds(200))
+                try? await Task.sleep(for: .milliseconds(100))
                 guard let self, !Task.isCancelled, self.app.session.currentPhase == .capturing else { return }
                 let heard = !self.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 let quiet = Date().timeIntervalSince(self.lastDraftChange)
                 let waited = Date().timeIntervalSince(started)
-                if (heard && quiet >= Self.endOfTurnPause) || (!heard && waited >= (self.isFollowUp ? 6 : 10)) {
+                if EndOfTurn.isFinished(self.text, micQuietFor: self.app.session.quietFor)
+                    || (heard && quiet >= EndOfTurn.pause) || (!heard && waited >= (self.isFollowUp ? 6 : 10)) {
                     await self.app.captureCoordinator.stopCapture()
                     return
                 }
             }
         }
     }
-
-    /// Silence after speech that ends a turn. Short enough to feel instant, long enough for a breath.
-    static let endOfTurnPause: TimeInterval = 1.6
 
     func startSession() async {
         guard !isBusy, !sessionActive else { return }

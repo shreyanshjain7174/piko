@@ -52,6 +52,12 @@ A cheap classifier picks the path *before* the model is loaded with a big prompt
 keyword prefilter first, then a tiny routing model only when the prefilter is unsure. Never let
 the planner sit inside the dictation path.
 
+**When a spoken request ends.** `SpeechTranscriber` sends words about once a second, so waiting for the
+words to stop costs about 3 seconds. `EndOfTurn.isFinished` watches the microphone instead: 1.1 s of
+quiet ends the turn, or 2 s when the last word leads on ("remind me to"). A room that never goes quiet
+falls back to 2.5 s without new words. A request to Piko skips the rewriter unless it holds fillers or a
+spoken correction, and both model sessions (tasks, talk) are prewarmed while the user speaks.
+
 ## Module graph
 
 ```

@@ -34,6 +34,22 @@ struct AudioLevelMonitorTests {
         #expect(AudioLevelMonitor.measure(buffer).rms == 0)
     }
 
+    @Test @MainActor func remembersWhenItLastHeardSomething() {
+        let monitor = AudioLevelMonitor()
+        let start = Date(timeIntervalSince1970: 1_000)
+        func hear(_ decibels: Double, at second: Double) {
+            monitor.consume(.init(rms: pow(10, decibels / 20), time: second, capturedAt: start + second))
+        }
+        hear(-60, at: 0)
+        #expect(monitor.lastSoundAt == nil)
+        hear(-25, at: 1)
+        hear(-60, at: 1.1)
+        hear(-60, at: 2)
+        #expect(monitor.lastSoundAt == start + 1)
+        monitor.stop()
+        #expect(monitor.lastSoundAt == nil)
+    }
+
     @Test func noiseGateAndHysteresis() {
         var envelope = AudioLevelEnvelope()
         for _ in 0..<100 {
