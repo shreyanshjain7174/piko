@@ -1,3 +1,4 @@
+#if !targetEnvironment(macCatalyst) // MediaIntelligence is not there; only `make measure` builds for it.
 import CoreGraphics
 import Foundation
 import ImageIO
@@ -65,3 +66,4 @@ public actor AppleFaceGrouper: FaceGrouper {
         return (String(id.rawValue[..<mark]), Double(id.rawValue[id.rawValue.index(after: mark)...]) ?? 0)
     }
 }
+#endif

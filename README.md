@@ -68,6 +68,15 @@ make check-fast   # module tests and the keyboard check, about 10 seconds
 simulator; set `PIKO_SIMULATOR` to another name or id. The first run builds everything and takes longer.
 Run it before a pull request, because CI only runs the fast part.
 
+```bash
+make measure                # spoken clips: when listening ended and when the reply was ready
+make measure WHAT=answers   # everyday questions: the reply and how long it took
+```
+
+`make measure` runs Piko's own speech, turn and model code on this Mac and shows the last run beside the new
+one. It needs macOS 27.3, Apple Intelligence and the Indian English voices. Keep the Mac idle meanwhile. Two
+runs agree within about 0.1 seconds. These are not iPhone numbers.
+
 New tests start from `Tests/Support` (`ScriptedDecider` for the model, `Gate` to hold a step) and
 `makeTestApp` in `Tests/PikoAppTests/TestApp.swift`.
 

@@ -1,0 +1,139 @@
+// Runs only through `make measure`: on this Mac, with Piko's own iOS code built for Mac Catalyst.
+#if targetEnvironment(macCatalyst)
+import AVFAudio
+import Foundation
+@testable import PikoAudio
+@testable import PikoBrain
+import PikoKit
+import PikoTranscribe
+import Speech
+import Testing
+
+@Suite(.serialized)
+@MainActor
+struct MeasureTests {
+    private let tools = DecisionBenchmark.descriptors
+
+    /// Plays each clip at the speed it was spoken. Times count from the end of speech.
+    @Test func turn() async throws {
+        let locale = Locale(identifier: "en_IN")
+        // The Mac already has the speech model; this lets the test process use it.
+        try await AssetInventory.reserve(locale: locale)
+        // The first run also loads the model, so it is not counted.
+        _ = try await reply(to: clips[0], locale: locale)
+        for clip in clips {
+            let heard = try await reply(to: clip, locale: locale)
+            #expect(!heard.cutOff, "\(clip.name): stopped listening before the end")
+            print("MEASURE", clip.name, heard.turnEnd.seconds, heard.replied.seconds, "|", heard.text, "|", heard.reply)
+        }
+    }
+
+    @Test(arguments: [
+        "What can you do for me?", "Tell me a joke", "I had a rough day", "What time is it?", "I can't sleep",
+        "Can you help me plan my weekend?", "Why is the sky blue?", "What's the weather tomorrow?",
+        "Remind me to call the dentist tomorrow at 5", "Text Sam are you coming?", "Set a timer for 10 minutes",
+        "Save a note that the blue umbrella is in the car",
+    ])
+    func answers(question: String) async throws {
+        _ = await DecisionModelWarmer.shared.prewarm(personality: .warm, tools: tools)
+        try await Task.sleep(for: .seconds(1)) // About as long as they would be speaking.
+        let asked = ContinuousClock.now
+        let result = try await ModelDecider().decide(question, tools: tools, now: .now)
+        let name = question.split(separator: " ").joined(separator: "_")
+        print("MEASURE", name, "-", asked.duration(to: .now).seconds, "|", question, "|", describe(result.decision))
+    }
+
+    private struct Heard {
+        var text = "", reply = ""
+        var turnEnd = Duration.zero, replied = Duration.zero
+        var cutOff = false
+    }
+
+    private var clips: [(name: String, url: URL)] {
+        let folder = URL(filePath: #filePath).deletingLastPathComponent().appending(path: "../../.build/measure/clips")
+        let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
+        return files.filter { $0.pathExtension == "wav" }
+            .map { ($0.deletingPathExtension().lastPathComponent, $0) }.sorted { $0.0 < $1.0 }
+    }
+
+    /// The same steps as Home's `watchForPause`, fed from a file instead of the microphone.
+    private func reply(to clip: (name: String, url: URL), locale: Locale) async throws -> Heard {
+        let file = try AVAudioFile(forReading: clip.url)
+        let format = file.processingFormat
+        let sound = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(file.length)))
+        try file.read(into: sound)
+        let samples = try #require(sound.floatChannelData?[0])
+        let spoken = Double(lastLoudFrame(samples, count: Int(sound.frameLength))) / format.sampleRate
+
+        let engine = SpeechTranscriberEngine()
+        try await engine.prepare(locale: locale, allowDownload: false)
+        let (microphone, feed) = AsyncStream<AVAudioPCMBuffer>.makeStream()
+        await engine.configure(buffers: microphone, sessionEpoch: 1)
+        let level = AudioLevelMonitor()
+        let readings = level.start()
+        defer { level.stop() }
+        _ = await DecisionModelWarmer.shared.prewarm(personality: .warm, tools: tools)
+        let thinking = EarlyThinking(decider: ModelDecider(), notes: NoteAnswer(closest: { _, _ in [] }, pick: { _, _ in nil }))
+
+        var text = "", changed = ContinuousClock.now
+        let started = ContinuousClock.now
+        let listening = Task {
+            for await draft in engine.hypotheses() where draft.text != text {
+                text = draft.text
+                changed = .now
+            }
+        }
+        var early = EarlyStart(), frame = 0
+        while true {
+            let step = Int(format.sampleRate / 10)
+            let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(step)))
+            buffer.frameLength = AVAudioFrameCount(step)
+            let output = try #require(buffer.floatChannelData?[0])
+            for i in 0..<step { output[i] = frame + i < Int(sound.frameLength) ? samples[frame + i] : 0 }
+            frame += step
+            try await Task.sleep(until: started + .seconds(Double(frame) / format.sampleRate), clock: .continuous)
+            readings.yield(AudioLevelMonitor.measure(buffer))
+            feed.yield(buffer)
+
+            let micQuiet = level.lastSoundAt.map { Date.now.timeIntervalSince($0) }
+            let wordsQuiet = changed.duration(to: .now) / .seconds(1)
+            switch early.next(text, micQuietFor: micQuiet, wordsQuietFor: wordsQuiet) {
+            case .think: await thinking.start(text, context: .init(), tools: tools, now: .now)
+            case .sayingMore: _ = await DecisionModelWarmer.shared.prewarm(personality: .warm, tools: tools)
+            case nil: break
+            }
+            if EndOfTurn.isFinished(text, micQuietFor: micQuiet) || (!text.isEmpty && wordsQuiet >= EndOfTurn.pause) { break }
+            try #require(frame < Int(sound.frameLength) + 10 * Int(format.sampleRate), "\(clip.name): the turn never ended")
+        }
+        var heard = Heard()
+        let end = started + .seconds(spoken)
+        heard.cutOff = .now < end
+        feed.finish()
+        await listening.value
+        heard.text = await engine.finish()
+        heard.turnEnd = end.duration(to: .now)
+        heard.reply = describe(try await thinking.decide(heard.text, context: .init(), tools: tools, now: .now).decision)
+        heard.replied = end.duration(to: .now)
+        return heard
+    }
+
+    private func lastLoudFrame(_ samples: UnsafeMutablePointer<Float>, count: Int) -> Int {
+        let window = 320
+        return Array(stride(from: 0, to: count - window, by: window)).last { start in
+            let power = (start..<start + window).reduce(Float(0)) { $0 + samples[$1] * samples[$1] }
+            return (power / Float(window)).squareRoot() > 0.008
+        }.map { $0 + window } ?? 0
+    }
+
+    private func describe(_ decision: Decision) -> String {
+        switch decision {
+        case .answer(let text), .ask(let text), .unknown(let text): text.replacing("\n", with: " ")
+        case .act(let calls): calls.map { "[\($0.tool)] \($0.text)" }.joined(separator: ", ")
+        }
+    }
+}
+
+private extension Duration {
+    var seconds: String { String(format: "%.2f", self / .seconds(1)) }
+}
+#endif

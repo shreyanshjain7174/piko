@@ -27,7 +27,7 @@ let package = Package(
         .target(name: "PikoAudio", dependencies: ["PikoKit"]),
         .target(name: "PikoTranscribe", dependencies: [
             "PikoKit",
-            .product(name: "WhisperKit", package: "argmax-oss-swift", condition: .when(platforms: [.iOS])),
+            .product(name: "WhisperKit", package: "argmax-oss-swift", condition: .when(platforms: [.iOS, .macCatalyst])),
         ]),
         .target(name: "PikoMind", dependencies: ["PikoKit"]),
         .target(name: "PikoMemory", dependencies: ["PikoKit", "PikoMind"]),
@@ -95,6 +95,8 @@ let package = Package(
             ]
         ),
         .testTarget(name: "PikoKeyboardTests", dependencies: ["PikoKit", "PikoKeyboardCore"]),
+        // Empty everywhere but in the Mac build that `make measure` makes.
+        .testTarget(name: "PikoMeasureTests", dependencies: ["PikoAudio", "PikoTranscribe", "PikoBrain", "PikoKit"]),
         .testTarget(name: "PikoBrainTests", dependencies: ["PikoBrain", "PikoKit", "PikoMemory", "PikoTestSupport"]),
     ]
 )
