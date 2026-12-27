@@ -6,7 +6,7 @@
 set -uo pipefail
 cd "$(dirname "$0")/.."
 
-LOGS="$PWD/DerivedData/check"
+LOGS="$PWD/.build/check/logs"
 SIMULATOR="${PIKO_SIMULATOR:-iPhone 17}"
 [[ "$SIMULATOR" =~ ^[0-9A-F-]{36}$ ]] && DESTINATION="id=$SIMULATOR" || DESTINATION="platform=iOS Simulator,name=$SIMULATOR"
 mkdir -p "$LOGS"
@@ -23,11 +23,11 @@ part() {
 
 app() {
   (cd App && xcodegen generate) && xcodebuild test -project App/Piko.xcodeproj -scheme Piko \
-    -destination "$DESTINATION" -derivedDataPath DerivedData/app ARCHS=arm64 \
+    -destination "$DESTINATION" -derivedDataPath .build/check/app ARCHS=arm64 \
     -only-testing:PikoAppTests -parallel-testing-enabled NO
 }
 capture() {
-  xcodebuild test -scheme Piko-Package -destination "$DESTINATION" -derivedDataPath DerivedData/package \
+  xcodebuild test -scheme Piko-Package -destination "$DESTINATION" -derivedDataPath .build/check/package \
     ARCHS=arm64 -only-testing:PikoTranscribeTests -parallel-testing-enabled NO
 }
 security() {
@@ -52,7 +52,7 @@ for i in "${!names[@]}"; do
   printf '%s  %-9s  %4ss  %s\n' "$result" "$name" "$(cat "$LOGS/$name.time")" "$tests"
   if [[ $result == FAIL ]]; then
     { grep -E 'recorded an issue|error:' "$log" | sort -u | head -5 | grep . || grep . "$log" | tail -8; } | cut -c1-300
-    echo "      full log: DerivedData/check/$name.log"
+    echo "      full log: .build/check/logs/$name.log"
   fi
 done
 exit $failed
