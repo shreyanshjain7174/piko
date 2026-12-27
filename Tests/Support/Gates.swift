@@ -21,6 +21,8 @@ public actor Gate {
         }
     }
 
+    public var isHeld: Bool { waiting != nil }
+
     /// Returns once the step has reached `pause()`.
     public func arrived() async {
         if hasArrived { return }

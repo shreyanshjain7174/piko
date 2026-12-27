@@ -39,13 +39,24 @@ struct EarlyThinkingTests {
         #expect(await asked.requests.map(\.0) == ["Text Sam I am late", said])
     }
 
-    @Test("An action is planned from the finished words, so a message keeps its question mark")
-    func actionsWait() async throws {
+    @Test("A closing full stop keeps the early plan; a question mark belongs in the message, so it is planned again",
+          arguments: [(".", 1), ("?", 2)])
+    func actions(closing: String, plans: Int) async throws {
         let asked = ScriptedDecider(otherwise: .init(decision: .act([]), source: .model))
         let thinking = thinking(asked)
         await thinking.start("Text Sam are you coming", context: .init(), tools: [], now: .now)
-        _ = try await thinking.decide("Text Sam are you coming?", context: .init(), tools: [], now: .now)
-        #expect(await asked.requests.map(\.0) == ["Text Sam are you coming", "Text Sam are you coming?"])
+        _ = try await thinking.decide("Text Sam are you coming" + closing, context: .init(), tools: [], now: .now)
+        #expect(await asked.requests.count == plans)
+    }
+
+    @Test("A wrong guess is stopped, so it does not slow the real reply", .timeLimit(.minutes(1)))
+    func stopsAWrongGuess() async throws {
+        let gate = Gate(releasesOnCancel: true)
+        let thinking = thinking(ScriptedDecider(heldBy: gate))
+        await thinking.start("Can you help me plan", context: .init(), tools: [], now: .now)
+        await gate.arrived()
+        _ = try await thinking.decide("Can you help me plan my weekend", context: .init(), tools: [], now: .now)
+        while await gate.isHeld { try await Task.sleep(for: .milliseconds(1)) }
     }
 
     @Test("A note that surely answers the question spares the reply")

@@ -61,7 +61,7 @@ spoken correction, and both model sessions (tasks, talk) are prewarmed while the
 The reply starts before the turn ends. `EarlyStart` spots words that arrive once the microphone is quiet,
 and `EarlyThinking` looks for a note and asks the model with them. The finished request uses that reply only
 if its words (closing punctuation aside), facts and tools are the same; otherwise it is dropped. Nothing is
-saved, done or shown early, and an action is planned again if its punctuation changed.
+saved, done or shown early, and an action is planned again if a "?" arrived late.
 
 ## Module graph
 
