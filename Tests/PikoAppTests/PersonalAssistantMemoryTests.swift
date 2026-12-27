@@ -9,16 +9,6 @@ import Testing
 #if DEBUG
 private enum PersonalFixtureError: Error { case sqlite }
 
-private func personalFixturePath() -> URL {
-    FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".sqlite")
-}
-
-private func removePersonalFixture(_ path: URL) {
-    for suffix in ["", "-wal", "-shm"] {
-        try? FileManager.default.removeItem(atPath: path.path + suffix)
-    }
-}
-
 private func rawFactVectors(_ path: URL, insert: Bool) throws -> Int {
     var handle: OpaquePointer?
     guard sqlite3_open_v2(path.path, &handle, SQLITE_OPEN_READWRITE, nil) == SQLITE_OK,
@@ -52,8 +42,8 @@ private func rawFactVectors(_ path: URL, insert: Bool) throws -> Int {
 struct PersonalAssistantMemoryToolTests {
     @Test("The write tools are hidden and reject missing, mismatched and deleted captures")
     func originGuards() async throws {
-        let path = personalFixturePath()
-        defer { removePersonalFixture(path) }
+        let path = temporaryDatabase()
+        defer { removeDatabase(path) }
         let memory = try SQLiteMemory(path: path)
         let harness = ToolHarness(tools: AssistantTools.all(memory: memory, items: memory,
                                                             reminders: ReminderWriter()))
@@ -101,8 +91,8 @@ struct PersonalAssistantMemoryToolTests {
 
     @Test("Update and forget bind the revision shown before confirmation")
     func staleRevisionNeedsFreshConfirmation() async throws {
-        let path = personalFixturePath()
-        defer { removePersonalFixture(path) }
+        let path = temporaryDatabase()
+        defer { removeDatabase(path) }
         let memory = try SQLiteMemory(path: path)
         let harness = ToolHarness(tools: AssistantTools.all(memory: memory, items: memory,
                                                             reminders: ReminderWriter()))
@@ -134,8 +124,8 @@ struct PersonalAssistantMemoryToolTests {
 
     @Test("Confirm, reopen and forget purge only the fact's vectors, not its capture history")
     func storedFactReopensAndForgets() async throws {
-        let path = personalFixturePath()
-        defer { removePersonalFixture(path) }
+        let path = temporaryDatabase()
+        defer { removeDatabase(path) }
         let memory = try SQLiteMemory(path: path)
         let harness = ToolHarness(tools: AssistantTools.all(memory: memory, items: memory,
                                                             reminders: ReminderWriter()))
@@ -171,8 +161,8 @@ struct PersonalAssistantMemoryToolTests {
 struct PersonalAssistantHomeTests {
     @Test("Typed remember, no/yes, reopen, answer, unknown, forget and unknown after history remains")
     func confirmedPersonalFlow() async throws {
-        let path = personalFixturePath()
-        defer { removePersonalFixture(path) }
+        let path = temporaryDatabase()
+        defer { removeDatabase(path) }
         let app = try AppComposition.isolatedForTests(historyPath: path)
         let model = HomeViewModel(app: app)
         let request = "Remember my sister is Riya"
@@ -224,8 +214,8 @@ struct PersonalAssistantHomeTests {
 
     @Test("An update conflict stays visible and needs a fresh read-back")
     func staleUpdateConfirmation() async throws {
-        let path = personalFixturePath()
-        defer { removePersonalFixture(path) }
+        let path = temporaryDatabase()
+        defer { removeDatabase(path) }
         let app = try AppComposition.isolatedForTests(historyPath: path)
         let model = HomeViewModel(app: app)
         #expect(await model.submitTypedRequest("Remember my sister is Riya"))
@@ -264,8 +254,8 @@ struct PersonalAssistantHomeTests {
 
     @Test("A saved fact still answers without inventing a citation when its source is deleted")
     func deletedSourceHasNoCitation() async throws {
-        let path = personalFixturePath()
-        defer { removePersonalFixture(path) }
+        let path = temporaryDatabase()
+        defer { removeDatabase(path) }
         let app = try AppComposition.isolatedForTests(historyPath: path)
         let model = HomeViewModel(app: app)
         #expect(await model.submitTypedRequest("Remember my city is Pune"))

@@ -7,124 +7,6 @@ import Testing
 @testable import Piko
 
 #if DEBUG
-private actor SessionDecisionFixture {
-    private var responses: [DecisionResult]
-    private(set) var requests: [(String, DecisionContext)] = []
-
-    init(_ responses: [DecisionResult]) {
-        self.responses = responses
-    }
-
-    func next(_ request: String, context: DecisionContext) -> DecisionResult {
-        requests.append((request, context))
-        return responses.isEmpty
-            ? .init(decision: .unknown("No evidence."), source: .rules(reason: "Fixture empty"))
-            : responses.removeFirst()
-    }
-}
-
-private struct SessionFixtureDecider: AssistantDeciding {
-    let fixture: SessionDecisionFixture
-
-    func decide(_ request: String, context: DecisionContext, tools: [ToolDescriptor],
-                now: Date) async throws -> DecisionResult {
-        await fixture.next(request, context: context)
-    }
-}
-
-private actor SessionDecisionGate {
-    private var waiting: CheckedContinuation<Void, Never>?
-    private var observer: CheckedContinuation<Void, Never>?
-    private var hasArrived = false
-
-    func pause() async {
-        hasArrived = true
-        observer?.resume()
-        observer = nil
-        await withCheckedContinuation { waiting = $0 }
-    }
-
-    func arrived() async {
-        if hasArrived { return }
-        await withCheckedContinuation { observer = $0 }
-    }
-
-    func release() {
-        waiting?.resume()
-        waiting = nil
-    }
-}
-
-private final class SessionAppendCommitGate: @unchecked Sendable {
-    private let condition = NSCondition()
-    private var armed: Bool
-    private var didArrive = false
-    private var shouldRelease = false
-    private var observer: CheckedContinuation<Void, Never>?
-
-    init(armed: Bool = true) {
-        self.armed = armed
-    }
-
-    func pause() {
-        condition.lock()
-        guard armed else {
-            condition.unlock()
-            return
-        }
-        didArrive = true
-        observer?.resume()
-        observer = nil
-        while !shouldRelease { condition.wait() }
-        condition.unlock()
-    }
-
-    func arm() {
-        condition.lock()
-        armed = true
-        condition.unlock()
-    }
-
-    func waitUntilArrived() async {
-        await withCheckedContinuation { continuation in
-            condition.lock()
-            if didArrive {
-                condition.unlock()
-                continuation.resume()
-            } else {
-                observer = continuation
-                condition.unlock()
-            }
-        }
-    }
-
-    func release() {
-        condition.lock()
-        shouldRelease = true
-        condition.broadcast()
-        condition.unlock()
-    }
-}
-
-private actor StaleSessionDecider: AssistantDeciding {
-    private let gate: SessionDecisionGate
-    private var calls = 0
-
-    init(gate: SessionDecisionGate) {
-        self.gate = gate
-    }
-
-    func decide(_ request: String, context: DecisionContext, tools: [ToolDescriptor],
-                now: Date) async throws -> DecisionResult {
-        calls += 1
-        if calls == 1 {
-            await gate.pause()
-            return .init(decision: .answer("Late reply"), source: .model)
-        }
-        return .init(decision: .answer("Current reply"), source: .model)
-    }
-}
-
 private enum SessionToolFixtureError: Error {
     case failed
 }
@@ -227,24 +109,10 @@ struct SessionTurnPersistenceTests {
         turnAppendBeforeCommit: (@Sendable () -> Void)? = nil
     )
         throws -> (URL, AppComposition, HomeViewModel) {
-        let path = FileManager.default.temporaryDirectory
-            .appendingPathComponent(UUID().uuidString + ".session-turns.sqlite")
-        let app = try AppComposition.isolatedForTests(
-            historyPath: path,
-            decider: decider,
-            harness: harness,
-            turnAppendBeforeCommit: turnAppendBeforeCommit
-        )
         // These tests pin the confirm boundary: every external step reads back unless a test
         // grants it. The host's saved (default) grants would run a reminder unasked and prompt
         // for Reminders access, which stalls the run on the simulator.
-        return (path, app, HomeViewModel(app: app, toolGrants: .none))
-    }
-
-    private func clean(_ path: URL) {
-        for suffix in ["", "-wal", "-shm"] {
-            try? FileManager.default.removeItem(atPath: path.path + suffix)
-        }
+        return try makeTestApp(decider, harness: harness, toolGrants: .none, turnAppendBeforeCommit: turnAppendBeforeCommit)
     }
 
     private func capture(_ text: String, in memory: any Memory) async throws -> CaptureResult {
@@ -268,11 +136,11 @@ struct SessionTurnPersistenceTests {
     @Test(arguments: [false, true])
     func normalModelOrRulesAnswerPersistsOneAssistantTurn(_ rules: Bool) async throws {
         let source: EngineSource = rules ? .rules(reason: "Fixture") : .model
-        let decisions = SessionDecisionFixture([
+        let decisions = ScriptedDecider([
             .init(decision: .answer("A durable answer."), source: source),
         ])
-        let (path, app, model) = try fixture(SessionFixtureDecider(fixture: decisions))
-        defer { clean(path) }
+        let (path, app, model) = try fixture(decisions)
+        defer { removeDatabase(path) }
 
         #expect(await model.submitTypedRequest("Tell me something useful"))
 
@@ -285,12 +153,12 @@ struct SessionTurnPersistenceTests {
 
     @Test
     func clarificationPersistsTheQuestionAndOnlyRealUserCaptures() async throws {
-        let decisions = SessionDecisionFixture([
+        let decisions = ScriptedDecider([
             .init(decision: .ask("Which cup?"), source: .model),
             .init(decision: .answer("The blue one is ready."), source: .model),
         ])
-        let (path, app, model) = try fixture(SessionFixtureDecider(fixture: decisions))
-        defer { clean(path) }
+        let (path, app, model) = try fixture(decisions)
+        defer { removeDatabase(path) }
 
         #expect(await model.submitTypedRequest("Bring me a cup"))
         let questionCapture = try await self.capture("Bring me a cup", in: app.memory)
@@ -313,12 +181,12 @@ struct SessionTurnPersistenceTests {
 
     @Test
     func typedRequestPersistsButDoesNotInheritOrRestartVoiceContext() async throws {
-        let decisions = SessionDecisionFixture([
+        let decisions = ScriptedDecider([
             .init(decision: .answer("Voice answer"), source: .model),
             .init(decision: .answer("Typed answer"), source: .model),
         ])
-        let (path, app, model) = try fixture(SessionFixtureDecider(fixture: decisions))
-        defer { clean(path) }
+        let (path, app, model) = try fixture(decisions)
+        defer { removeDatabase(path) }
         model.suppressAutomaticCaptureForTests = true
         model.setSpokenReplies(false)
         model.setQuietMode(false)
@@ -358,7 +226,7 @@ struct SessionTurnPersistenceTests {
                 runBlock: { _ in throw SessionToolFixtureError.failed }
             ),
         ]
-        let decisions = SessionDecisionFixture([
+        let decisions = ScriptedDecider([
             .init(
                 decision: .act([
                     .init(tool: "fixture.done", text: "first"),
@@ -369,8 +237,8 @@ struct SessionTurnPersistenceTests {
             ),
         ])
         let harness = ToolHarness(tools: tools)
-        let (path, app, model) = try fixture(SessionFixtureDecider(fixture: decisions), harness: harness)
-        defer { clean(path) }
+        let (path, app, model) = try fixture(decisions, harness: harness)
+        defer { removeDatabase(path) }
 
         #expect(await model.submitTypedRequest("Run the fixture plan"))
         guard case .done(let outcomes) = model.assistant else {
@@ -392,9 +260,11 @@ struct SessionTurnPersistenceTests {
 
     @Test(arguments: ["stale", "stop", "dismissal", "quiet", "background", "cancellation"])
     func staleAwaitNeverAppendsAnAssistantOrToolTurn(_ event: String) async throws {
-        let gate = SessionDecisionGate()
-        let (path, app, model) = try fixture(StaleSessionDecider(gate: gate))
-        defer { clean(path) }
+        let gate = Gate()
+        let (path, app, model) = try fixture(ScriptedDecider([
+            .init(decision: .answer("Late reply"), source: .model),
+        ], otherwise: .init(decision: .answer("Current reply"), source: .model), heldBy: gate))
+        defer { removeDatabase(path) }
         model.setQuietMode(false)
         model.setCompanionActive(true)
         defer { model.setCompanionActive(false) }
@@ -428,15 +298,15 @@ struct SessionTurnPersistenceTests {
 
     @Test(arguments: ["stop", "dismissal", "background", "quiet"])
     func realAppAppendCancelsAndRollsBackBeforeCommit(_ event: String) async throws {
-        let decisions = SessionDecisionFixture([
+        let decisions = ScriptedDecider([
             .init(decision: .answer("Visible but not committed"), source: .model),
         ])
-        let appendGate = SessionAppendCommitGate()
+        let appendGate = BlockingGate()
         let (path, app, model) = try fixture(
-            SessionFixtureDecider(fixture: decisions),
+            decisions,
             turnAppendBeforeCommit: { appendGate.pause() }
         )
-        defer { clean(path) }
+        defer { removeDatabase(path) }
         model.setQuietMode(false)
         model.setCompanionActive(true)
         defer { model.setCompanionActive(false) }
@@ -444,7 +314,7 @@ struct SessionTurnPersistenceTests {
         let task = Task {
             await model.submitTypedRequest("Persist through the real app chain")
         }
-        await appendGate.waitUntilArrived()
+        try await appendGate.arrived()
         #expect(model.assistant == .answer("Visible but not committed"))
         switch event {
         case "stop":
@@ -476,7 +346,7 @@ struct SessionTurnPersistenceTests {
 
     @Test(arguments: ["dismissal", "background", "quiet"])
     func transitionDuringTypedToolExecutionPersistsNoLateOutcome(_ event: String) async throws {
-        let gate = SessionDecisionGate()
+        let gate = Gate()
         let ledger = SessionToolLedger()
         let tool = SessionTransitionTool(
             descriptor: .init(name: "fixture.gated", summary: "Gated action", risk: .local),
@@ -486,7 +356,7 @@ struct SessionTurnPersistenceTests {
                 return "Did \(call.text)"
             }
         )
-        let decisions = SessionDecisionFixture([
+        let decisions = ScriptedDecider([
             .init(
                 decision: .act([
                     ToolCall(tool: "fixture.gated", text: "first"),
@@ -496,10 +366,10 @@ struct SessionTurnPersistenceTests {
             ),
         ])
         let (path, app, model) = try fixture(
-            SessionFixtureDecider(fixture: decisions),
+            decisions,
             harness: ToolHarness(tools: [tool])
         )
-        defer { clean(path) }
+        defer { removeDatabase(path) }
         model.setQuietMode(false)
         model.setCompanionActive(true)
 
@@ -529,17 +399,17 @@ struct SessionTurnPersistenceTests {
 
     @Test(arguments: ["dismissal", "background", "quiet"])
     func completedVisibleActionSurvivesCancellationWithoutALateReceipt(_ event: String) async throws {
-        let decisions = SessionDecisionFixture([
+        let decisions = ScriptedDecider([
             .init(
                 decision: .act([ToolCall(tool: ToolName.note, text: "Keep the action")]),
                 source: .model
             ),
         ])
-        let (path, app, model) = try fixture(SessionFixtureDecider(fixture: decisions))
-        defer { clean(path) }
+        let (path, app, model) = try fixture(decisions)
+        defer { removeDatabase(path) }
         model.setQuietMode(false)
         model.setCompanionActive(true)
-        let gate = SessionDecisionGate()
+        let gate = Gate()
         model.pauseBeforeRecordingForTests = { await gate.pause() }
         let task = Task { await model.submitTypedRequest("Save the action") }
         await gate.arrived()
@@ -574,12 +444,12 @@ struct SessionTurnPersistenceTests {
 
     @Test
     func directProposalDismissalDuringReceiptAppendInvalidatesTheTransition() async throws {
-        let appendGate = SessionAppendCommitGate(armed: false)
+        let appendGate = BlockingGate(armed: false)
         let (path, app, model) = try fixture(
-            SessionFixtureDecider(fixture: SessionDecisionFixture([])),
+            ScriptedDecider(),
             turnAppendBeforeCommit: { appendGate.pause() }
         )
-        defer { clean(path) }
+        defer { removeDatabase(path) }
         #expect(await model.submitTypedRequest("Riya's usual is tea"))
         guard case .contextProposals(let card) = model.assistant,
               let row = card.items.first else {
@@ -590,7 +460,7 @@ struct SessionTurnPersistenceTests {
         let save = Task {
             await model.saveProposal(card.id, row: row.id)
         }
-        await appendGate.waitUntilArrived()
+        try await appendGate.arrived()
         model.dismissProposalCard(card.id)
         appendGate.release()
         await save.value
@@ -605,15 +475,15 @@ struct SessionTurnPersistenceTests {
     @Test
     func doubleTypedE1ConfirmationIsExclusive() async throws {
         let (path, app, model) = try fixture(
-            SessionFixtureDecider(fixture: SessionDecisionFixture([]))
+            ScriptedDecider()
         )
-        defer { clean(path) }
+        defer { removeDatabase(path) }
         #expect(await model.submitTypedRequest("Riya's usual is tea"))
         guard case .contextProposals = model.assistant else {
             Issue.record("Expected a pending E1 proposal")
             return
         }
-        let gate = SessionDecisionGate()
+        let gate = Gate()
         model.pauseTypedRequestBeforeRouteForTests = { await gate.pause() }
         let first = Task { await model.submitTypedRequest("yes") }
         await gate.arrived()
@@ -631,10 +501,10 @@ struct SessionTurnPersistenceTests {
     @Test
     func parentCancellationClearsThinkingAndReturnsFalse() async throws {
         let (path, _, model) = try fixture(
-            SessionFixtureDecider(fixture: SessionDecisionFixture([]))
+            ScriptedDecider()
         )
-        defer { clean(path) }
-        let gate = SessionDecisionGate()
+        defer { removeDatabase(path) }
+        let gate = Gate()
         model.pauseTypedRequestBeforeRouteForTests = { await gate.pause() }
         let task = Task { await model.submitTypedRequest("A request to cancel") }
         await gate.arrived()
@@ -650,7 +520,7 @@ struct SessionTurnPersistenceTests {
 
     @Test(arguments: ["answer", "proposed"])
     func cancellationAfterVisibleTransitionClearsOnlyOwnedState(_ transition: String) async throws {
-        let decisions = SessionDecisionFixture([
+        let decisions = ScriptedDecider([
             transition == "answer"
                 ? .init(decision: .answer("Visible answer"), source: .model)
                 : .init(
@@ -665,10 +535,10 @@ struct SessionTurnPersistenceTests {
                     source: .model
                 ),
         ])
-        let (path, _, model) = try fixture(SessionFixtureDecider(fixture: decisions))
-        defer { clean(path) }
+        let (path, _, model) = try fixture(decisions)
+        defer { removeDatabase(path) }
 
-        let gate = SessionDecisionGate()
+        let gate = Gate()
         model.pauseBeforeRecordingForTests = { await gate.pause() }
         let cancelled = Task { await model.submitTypedRequest("Cancel this visible request") }
         await gate.arrived()
@@ -702,7 +572,7 @@ struct SessionTurnPersistenceTests {
                 return "Ran \(call.text)"
             }
         )
-        let decisions = SessionDecisionFixture([
+        let decisions = ScriptedDecider([
             .init(
                 decision: .act([ToolCall(tool: "fixture.confirmed", text: "must not run")]),
                 source: .model
@@ -710,11 +580,11 @@ struct SessionTurnPersistenceTests {
             .init(decision: .unknown("New request only"), source: .model),
         ])
         let (path, app, model) = try fixture(
-            SessionFixtureDecider(fixture: decisions),
+            decisions,
             harness: ToolHarness(tools: [tool])
         )
-        defer { clean(path) }
-        let gate = SessionDecisionGate()
+        defer { removeDatabase(path) }
+        let gate = Gate()
         model.pauseBeforeRecordingForTests = { await gate.pause() }
         let pending = Task { await model.submitTypedRequest("Do the confirmed action") }
         await gate.arrived()
@@ -740,13 +610,13 @@ struct SessionTurnPersistenceTests {
 
     @Test
     func cancelledOlderRequestNeverClearsNewerVisibleAnswer() async throws {
-        let decisions = SessionDecisionFixture([
+        let decisions = ScriptedDecider([
             .init(decision: .answer("Older visible answer"), source: .model),
             .init(decision: .answer("Newer visible answer"), source: .model),
         ])
-        let (path, _, model) = try fixture(SessionFixtureDecider(fixture: decisions))
-        defer { clean(path) }
-        let gate = SessionDecisionGate()
+        let (path, _, model) = try fixture(decisions)
+        defer { removeDatabase(path) }
+        let gate = Gate()
         model.pauseBeforeRecordingForTests = { await gate.pause() }
         let older = Task { await model.submitTypedRequest("Older request") }
         await gate.arrived()
@@ -763,11 +633,11 @@ struct SessionTurnPersistenceTests {
 
     @Test
     func failedAnswerReceiptKeepsTheVisibleAnswerAndShowsANotice() async throws {
-        let decisions = SessionDecisionFixture([
+        let decisions = ScriptedDecider([
             .init(decision: .answer("Still visible."), source: .model),
         ])
-        let (path, app, model) = try fixture(SessionFixtureDecider(fixture: decisions))
-        defer { clean(path) }
+        let (path, app, model) = try fixture(decisions)
+        defer { removeDatabase(path) }
         let db = try SessionRawDatabase(path: path)
         try db.execute("""
             CREATE TRIGGER reject_home_assistant BEFORE INSERT ON turns
@@ -785,12 +655,12 @@ struct SessionTurnPersistenceTests {
 
     @Test
     func failedActionReceiptKeepsTheExternalOutcomeVisible() async throws {
-        let decisions = SessionDecisionFixture([
+        let decisions = ScriptedDecider([
             .init(decision: .act([ToolCall(tool: ToolName.note, text: "Do not lose this")]),
                   source: .model),
         ])
-        let (path, app, model) = try fixture(SessionFixtureDecider(fixture: decisions))
-        defer { clean(path) }
+        let (path, app, model) = try fixture(decisions)
+        defer { removeDatabase(path) }
         let db = try SessionRawDatabase(path: path)
         try db.execute("""
             CREATE TRIGGER reject_home_tool BEFORE INSERT ON turns
@@ -810,10 +680,8 @@ struct SessionTurnPersistenceTests {
 
     @Test
     func personalFactAnswersStayValueFreeAndRemainUnknownAfterForget() async throws {
-        let (path, app, model) = try fixture(SessionFixtureDecider(
-            fixture: SessionDecisionFixture([])
-        ))
-        defer { clean(path) }
+        let (path, app, model) = try fixture(ScriptedDecider())
+        defer { removeDatabase(path) }
 
         #expect(await model.submitTypedRequest("Remember my sister is Riya"))
         #expect(await model.submitTypedRequest("yes"))
@@ -842,9 +710,9 @@ struct SessionTurnPersistenceTests {
     @Test
     func rememberConfirmationNeverPersistsTheValue() async throws {
         let (path, _, model) = try fixture(
-            SessionFixtureDecider(fixture: SessionDecisionFixture([]))
+            ScriptedDecider()
         )
-        defer { clean(path) }
+        defer { removeDatabase(path) }
         #expect(await model.submitTypedRequest("Remember my sister is Riya"))
         guard case .proposed(_, let prompt, _) = model.assistant else {
             Issue.record("Expected the visible remember confirmation")
@@ -860,9 +728,9 @@ struct SessionTurnPersistenceTests {
     @Test
     func rememberOutcomeNeverPersistsTheValue() async throws {
         let (path, app, model) = try fixture(
-            SessionFixtureDecider(fixture: SessionDecisionFixture([]))
+            ScriptedDecider()
         )
-        defer { clean(path) }
+        defer { removeDatabase(path) }
         #expect(await model.submitTypedRequest("Remember my sister is Riya"))
         #expect(await model.submitTypedRequest("yes"))
         guard case .done(let outcomes) = model.assistant,
@@ -881,9 +749,9 @@ struct SessionTurnPersistenceTests {
     @Test
     func contextPersonalAnswerNeverPersistsTheValue() async throws {
         let (path, _, model) = try fixture(
-            SessionFixtureDecider(fixture: SessionDecisionFixture([]))
+            ScriptedDecider()
         )
-        defer { clean(path) }
+        defer { removeDatabase(path) }
         #expect(await model.submitTypedRequest("Riya's usual is tea"))
         #expect(await model.submitTypedRequest("yes"))
         #expect(await model.submitTypedRequest("what does Riya drink?"))
@@ -900,9 +768,9 @@ struct SessionTurnPersistenceTests {
 
     @Test
     func savedProposalAndTypedConfirmationPersistARealToolReceipt() async throws {
-        let decisions = SessionDecisionFixture([])
-        let (path, app, model) = try fixture(SessionFixtureDecider(fixture: decisions))
-        defer { clean(path) }
+        let decisions = ScriptedDecider([])
+        let (path, app, model) = try fixture(decisions)
+        defer { removeDatabase(path) }
 
         #expect(await model.submitTypedRequest("Riya's usual is tea"))
         guard case .contextProposals(let card) = model.assistant else {

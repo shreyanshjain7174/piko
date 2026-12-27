@@ -4,16 +4,6 @@ import PikoKit
 import Testing
 @testable import Piko
 
-#if targetEnvironment(simulator)
-private struct NoteDecider: AssistantDeciding {
-    func decide(_ request: String, context: DecisionContext, tools: [ToolDescriptor],
-                now: Date) async throws -> DecisionResult {
-        .init(decision: .act([ToolCall(tool: ToolName.note, text: request)]),
-              source: .rules(reason: "Companion fixture"))
-    }
-}
-#endif
-
 /// Hands out a pat's wait and ends it only when the test releases it.
 @MainActor
 private final class PatGate {
@@ -209,17 +199,13 @@ struct PikoCompanionInteractionTests {
     #if targetEnvironment(simulator)
     @Test("Enabling Quiet stops an active celebration without hiding the real outcome")
     func quietStopsCelebration() async throws {
-        let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".sqlite")
-        let app = try AppComposition.isolatedForTests(historyPath: path, decider: NoteDecider())
-        defer {
-            for suffix in ["", "-wal", "-shm"] {
-                try? FileManager.default.removeItem(atPath: path.path + suffix)
-            }
-            try? FileManager.default.removeItem(at: path.appendingPathExtension("suggestions"))
-        }
+        let marker = "companion interaction \(UUID().uuidString)"
+        let (path, app, model) = try makeTestApp(ScriptedDecider([
+            .init(decision: .act([ToolCall(tool: ToolName.note, text: marker)]), source: .rules(reason: "Companion fixture")),
+        ]))
+        defer { removeDatabase(path) }
         let defaults = UserDefaults.standard
         let stored = defaults.object(forKey: PikoCompanionStore.preferencesKey)
-        let model = HomeViewModel(app: app)
         model.celebrationDuration = nil // Keep the flag until Quiet explicitly cancels it.
         defer {
             model.setCompanionActive(false)
@@ -232,7 +218,6 @@ struct PikoCompanionInteractionTests {
         model.setQuietMode(false)
         model.resetCompanionLearning()
         model.setCompanionActive(true)
-        let marker = "companion interaction \(UUID().uuidString)"
         #expect(await model.submitTypedRequest("Make a note \(marker)"))
         #expect(model.isCelebrating)
         let outcome = model.assistant

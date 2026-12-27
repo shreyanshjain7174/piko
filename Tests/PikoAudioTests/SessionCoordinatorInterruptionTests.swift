@@ -3,6 +3,7 @@ import Foundation
 import Testing
 @testable import PikoAudio
 @testable import PikoKit
+import PikoTestSupport
 
 /// Proves every SESS-04 recovering interruption type drives `SessionCoordinator`'s `phase` to
 /// `.idle` deterministically via the shared `disarm()` path, and that the two non-recovering

@@ -10,8 +10,8 @@ import Testing
 struct AssistantTurnRecorderTests {
     @Test("Answers persist unchanged with the real capture session")
     func answerReceipt() async throws {
-        let path = assistantRecorderFixturePath()
-        defer { removeAssistantRecorderFixture(path) }
+        let path = temporaryDatabase()
+        defer { removeDatabase(path) }
         let memory = try SQLiteMemory(path: path)
         let capture = CaptureResult(raw: "Can you do that?", shipped: "Can you do that?")
         await memory.record(capture)
@@ -36,8 +36,8 @@ struct AssistantTurnRecorderTests {
 
     @Test("Questions and cancellations persist as assistant turns")
     func assistantRoleReceipts() async throws {
-        let path = assistantRecorderFixturePath()
-        defer { removeAssistantRecorderFixture(path) }
+        let path = temporaryDatabase()
+        defer { removeDatabase(path) }
         let memory = try SQLiteMemory(path: path)
         let capture = CaptureResult(raw: "Set a reminder", shipped: "Set a reminder")
         await memory.record(capture)
@@ -64,8 +64,8 @@ struct AssistantTurnRecorderTests {
 
     @Test("Personal-fact questions and mutations persist metadata, never the visible value")
     func personalMutationReceiptsAreValueFree() async throws {
-        let path = assistantRecorderFixturePath()
-        defer { removeAssistantRecorderFixture(path) }
+        let path = temporaryDatabase()
+        defer { removeDatabase(path) }
         let memory = try SQLiteMemory(path: path)
         let secret = "Riya-PRIVATE-FACT-VALUE"
         let capture = CaptureResult(raw: "Remember my sister is \(secret)",
@@ -110,8 +110,8 @@ struct AssistantTurnRecorderTests {
 
     @Test("Tool outcomes each persist one deterministic tool receipt")
     func toolReceipts() async throws {
-        let path = assistantRecorderFixturePath()
-        defer { removeAssistantRecorderFixture(path) }
+        let path = temporaryDatabase()
+        defer { removeDatabase(path) }
         let memory = try SQLiteMemory(path: path)
         let capture = CaptureResult(raw: "Handle all of these", shipped: "Handle all of these")
         await memory.record(capture)
@@ -169,8 +169,8 @@ struct AssistantTurnRecorderTests {
 
     @Test("Personal-fact answers persist only the key and citation LSNs")
     func personalFactReceiptIsValueFree() async throws {
-        let path = assistantRecorderFixturePath()
-        defer { removeAssistantRecorderFixture(path) }
+        let path = temporaryDatabase()
+        defer { removeDatabase(path) }
         let memory = try SQLiteMemory(path: path)
         let secretValue = "Riya-PRIVATE-FACT-VALUE"
         let capture = CaptureResult(
@@ -213,8 +213,8 @@ struct AssistantTurnRecorderTests {
 
     @Test("Missing and unverified captures fail before appending")
     func captureMustBeVerified() async throws {
-        let path = assistantRecorderFixturePath()
-        defer { removeAssistantRecorderFixture(path) }
+        let path = temporaryDatabase()
+        defer { removeDatabase(path) }
         let memory = try SQLiteMemory(path: path)
         let recorder = AssistantTurnRecorder(memory: memory)
         let at = Date(timeIntervalSince1970: 1_700_000_030)
@@ -241,8 +241,8 @@ struct AssistantTurnRecorderTests {
 
     @Test("Invalid turn text and timestamps use MemoryTurn validation")
     func memoryTurnValidation() async throws {
-        let path = assistantRecorderFixturePath()
-        defer { removeAssistantRecorderFixture(path) }
+        let path = temporaryDatabase()
+        defer { removeDatabase(path) }
         let memory = try SQLiteMemory(path: path)
         let capture = CaptureResult(raw: "Say something", shipped: "Say something")
         await memory.record(capture)
@@ -272,12 +272,12 @@ struct AssistantTurnRecorderTests {
 
     @Test(arguments: ["stop", "dismissal"])
     func transitionDuringCaptureLookupCannotAppend(_ event: String) async throws {
-        let path = assistantRecorderFixturePath()
-        defer { removeAssistantRecorderFixture(path) }
+        let path = temporaryDatabase()
+        defer { removeDatabase(path) }
         let underlying = try SQLiteMemory(path: path)
         let capture = CaptureResult(raw: "Wait for it", shipped: "Wait for it")
         await underlying.record(capture)
-        let gate = RecorderLookupGate()
+        let gate = Gate(releasesOnCancel: true)
         let validity = RecorderValidity()
         let memory = RecorderGatedMemory(underlying: underlying, gate: gate)
         let recorder = AssistantTurnRecorder(memory: memory)
@@ -305,12 +305,12 @@ struct AssistantTurnRecorderTests {
 
     @Test(arguments: ["stop", "dismissal"])
     func transitionDuringAppendCannotCommit(_ event: String) async throws {
-        let path = assistantRecorderFixturePath()
-        defer { removeAssistantRecorderFixture(path) }
+        let path = temporaryDatabase()
+        defer { removeDatabase(path) }
         let underlying = try SQLiteMemory(path: path)
         let capture = CaptureResult(raw: "Wait for append", shipped: "Wait for append")
         await underlying.record(capture)
-        let gate = RecorderAppendGate()
+        let gate = Gate(releasesOnCancel: true)
         let validity = RecorderValidity()
         let permit = MemoryTurnCommitPermit()
         let memory = RecorderAppendGatedMemory(underlying: underlying, gate: gate)
@@ -357,37 +357,6 @@ struct AssistantTurnRecorderTests {
     }
 }
 
-private actor RecorderLookupGate {
-    private var waiting: CheckedContinuation<Void, Never>?
-    private var observer: CheckedContinuation<Void, Never>?
-    private var hasArrived = false
-
-    func pause() async {
-        hasArrived = true
-        observer?.resume()
-        observer = nil
-        await withTaskCancellationHandler {
-            await withCheckedContinuation { waiting = $0 }
-        } onCancel: {
-            Task { await self.releaseForCancellation() }
-        }
-    }
-
-    func arrived() async {
-        if hasArrived { return }
-        await withCheckedContinuation { observer = $0 }
-    }
-
-    func release() {
-        waiting?.resume()
-        waiting = nil
-    }
-
-    private func releaseForCancellation() {
-        release()
-    }
-}
-
 private actor RecorderValidity {
     private(set) var isCurrent = true
 
@@ -396,42 +365,11 @@ private actor RecorderValidity {
     }
 }
 
-private actor RecorderAppendGate {
-    private var waiting: CheckedContinuation<Void, Never>?
-    private var observer: CheckedContinuation<Void, Never>?
-    private var hasArrived = false
-
-    func pause() async {
-        hasArrived = true
-        observer?.resume()
-        observer = nil
-        await withTaskCancellationHandler {
-            await withCheckedContinuation { waiting = $0 }
-        } onCancel: {
-            Task { await self.releaseForCancellation() }
-        }
-    }
-
-    func arrived() async {
-        if hasArrived { return }
-        await withCheckedContinuation { observer = $0 }
-    }
-
-    func release() {
-        waiting?.resume()
-        waiting = nil
-    }
-
-    private func releaseForCancellation() {
-        release()
-    }
-}
-
 private actor RecorderGatedMemory: Memory {
     let underlying: SQLiteMemory
-    let gate: RecorderLookupGate
+    let gate: Gate
 
-    init(underlying: SQLiteMemory, gate: RecorderLookupGate) {
+    init(underlying: SQLiteMemory, gate: Gate) {
         self.underlying = underlying
         self.gate = gate
     }
@@ -488,9 +426,9 @@ private actor RecorderGatedMemory: Memory {
 
 private actor RecorderAppendGatedMemory: Memory {
     let underlying: SQLiteMemory
-    let gate: RecorderAppendGate
+    let gate: Gate
 
-    init(underlying: SQLiteMemory, gate: RecorderAppendGate) {
+    init(underlying: SQLiteMemory, gate: Gate) {
         self.underlying = underlying
         self.gate = gate
     }
@@ -564,14 +502,4 @@ private actor RecorderAppendGatedMemory: Memory {
     }
 }
 
-private func assistantRecorderFixturePath() -> URL {
-    FileManager.default.temporaryDirectory
-        .appendingPathComponent(UUID().uuidString + ".assistant-turn-recorder.sqlite")
-}
-
-private func removeAssistantRecorderFixture(_ path: URL) {
-    for suffix in ["", "-wal", "-shm"] {
-        try? FileManager.default.removeItem(atPath: path.path + suffix)
-    }
-}
 #endif

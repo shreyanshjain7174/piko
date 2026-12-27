@@ -48,3 +48,9 @@ good idea is low; the cost of a silently-taken mediocre path compounds.
 
 Work in increments that can be reverted. Commit with a message that says why, not what. Never
 commit on `main` directly once there is a `main` worth protecting.
+
+## 7. Lean tests
+
+Test what a user would notice, or what could lose or leak their data. Another example of the same behaviour
+is a new row in an existing table, not a new test. Reuse the stand-ins in `Tests/Support`. Run
+`make check` before a pull request.

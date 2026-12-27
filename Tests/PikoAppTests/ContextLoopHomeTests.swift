@@ -7,29 +7,12 @@ import Testing
 @testable import Piko
 
 #if DEBUG && targetEnvironment(simulator)
-private actor CountingDecider: AssistantDeciding {
-    private(set) var calls = 0
-    func decide(_ request: String, context: DecisionContext, tools: [ToolDescriptor], now: Date) async throws -> DecisionResult {
-        calls += 1
-        return .init(decision: .unknown("No evidence."), source: .rules(reason: "Fixture"))
-    }
-}
-
 @Suite("Native context loop", .serialized)
 @MainActor struct ContextLoopHomeTests {
-    private func fixture(writer: PublishingMemory.Writer? = nil) throws
-        -> (URL, URL, AppComposition, HomeViewModel, CountingDecider) {
-        let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".sqlite")
-        let container = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: container, withIntermediateDirectories: true)
-        let decider = CountingDecider()
-        let app = try AppComposition.isolatedForTests(historyPath: path, decider: decider,
-                  suggestionsContainer: container, writer: writer)
-        return (path, container, app, HomeViewModel(app: app), decider)
-    }
-    private func clean(_ path: URL, _ container: URL) {
-        for suffix in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: path.path + suffix) }
-        try? FileManager.default.removeItem(at: container)
+    private func fixture() throws -> (URL, URL, AppComposition, HomeViewModel, ScriptedDecider) {
+        let decider = ScriptedDecider()
+        let (path, app, model) = try makeTestApp(decider)
+        return (path, path.appendingPathExtension("suggestions"), app, model, decider)
     }
     private func voice(_ text: String, app: AppComposition, model: HomeViewModel) async {
         let capture = CaptureResult(raw: text, shipped: text)
@@ -39,11 +22,11 @@ private actor CountingDecider: AssistantDeciding {
 
     @Test func loopStartsWithUnwrittenCard() async throws {
         let (path, container, app, model, decider) = try fixture()
-        defer { clean(path, container) }
+        defer { removeDatabase(path) }
         #expect(await model.submitTypedRequest("Riya's usual is a flat white, and we meet on Fridays"))
         guard case .contextProposals(let card) = model.assistant else { Issue.record("Expected proposal card"); return }
         #expect(card.items.count == 2)
-        #expect(await decider.calls == 0)
+        #expect(await decider.requests.count == 0)
         #expect(try await app.memory.fact(forKey: "person/riya/usual") == nil)
         await model.saveProposalCard(card.id)
         #expect(try await app.memory.fact(forKey: "person/riya/usual")?.value == "a flat white")
@@ -63,12 +46,12 @@ private actor CountingDecider: AssistantDeciding {
         #expect(await model.submitTypedRequest("what does Riya drink?"))
         #expect(model.assistant == .personalAnswer("I don't know that yet. Tell me and I can save it.", source: nil))
         #expect(!SuggestionSnapshotStore(containerURL: container).read().entries.contains { $0.key == "person/riya/usual" })
-        #expect(await decider.calls == 0)
+        #expect(await decider.requests.count == 0)
     }
 
     @Test func conflictKeepReplaceAndStaleCAS() async throws {
         let (path, container, app, model, decider) = try fixture()
-        defer { clean(path, container) }
+        defer { removeDatabase(path) }
         #expect(await model.submitTypedRequest("Riya\u{27}s usual is a flat white"))
         guard case .contextProposals(let first) = model.assistant else { Issue.record("Card"); return }
         await model.saveProposalCard(first.id)
@@ -95,12 +78,12 @@ private actor CountingDecider: AssistantDeciding {
         #expect(refreshed.items.first?.changed == true)
         #expect(refreshed.items.first?.existing?.value == "tea")
         #expect(try await app.memory.fact(forKey: "person/riya/usual")?.value == "tea")
-        #expect(await decider.calls == 0)
+        #expect(await decider.requests.count == 0)
     }
 
     @Test func settingsEditUsesCASAndCitesEditTurn() async throws {
         let (path, container, app, model, _) = try fixture()
-        defer { clean(path, container) }
+        defer { removeDatabase(path) }
         #expect(await model.submitTypedRequest("Riya\u{27}s usual is a flat white"))
         guard case .contextProposals(let card) = model.assistant else { Issue.record("Card"); return }
         await model.saveProposalCard(card.id)
@@ -138,8 +121,8 @@ private actor CountingDecider: AssistantDeciding {
     }
 
     @Test func deletedConflictNeedsAnotherExplicitTap() async throws {
-        let (path, container, app, model, decider) = try fixture()
-        defer { clean(path, container) }
+        let (path, _, app, model, decider) = try fixture()
+        defer { removeDatabase(path) }
         #expect(await model.submitTypedRequest("Riya\u{27}s usual is tea"))
         guard case .contextProposals(let initial) = model.assistant else { Issue.record("Initial card"); return }
         await model.saveProposalCard(initial.id)
@@ -155,33 +138,33 @@ private actor CountingDecider: AssistantDeciding {
         #expect(try await app.memory.fact(forKey: old.key) == nil)
         await model.saveProposal(refreshed.id, row: row.id)
         #expect(try await app.memory.fact(forKey: old.key)?.value == "coffee")
-        #expect(await decider.calls == 0)
+        #expect(await decider.requests.count == 0)
     }
 
     @Test func sensitiveStatementRefusedWithoutDecider() async throws {
-        let (path, container, app, model, decider) = try fixture()
-        defer { clean(path, container) }
+        let (path, _, app, model, decider) = try fixture()
+        defer { removeDatabase(path) }
         #expect(await model.submitTypedRequest("Riya\u{27}s usual is 4111 1111 1111 1111"))
         #expect(model.assistant == .answer("Piko doesn't save passwords, payment, codes or ID numbers."))
         #expect(try await app.memory.fact(forKey: "person/riya/usual") == nil)
-        #expect(await decider.calls == 0)
+        #expect(await decider.requests.count == 0)
     }
 
     @Test func typedIsolationAndTypedYes() async throws {
-        let (path, container, app, model, decider) = try fixture()
-        defer { clean(path, container) }
+        let (path, _, app, model, decider) = try fixture()
+        defer { removeDatabase(path) }
         #expect(await model.submitTypedRequest("Riya\u{27}s usual is tea"))
         #expect(await model.submitTypedRequest("What is a haiku?"))
         #expect(try await app.memory.fact(forKey: "person/riya/usual") == nil)
         #expect(await model.submitTypedRequest("Riya\u{27}s usual is coffee"))
         #expect(await model.submitTypedRequest("yes"))
         #expect(try await app.memory.fact(forKey: "person/riya/usual")?.value == "coffee")
-        #expect(await decider.calls == 1)
+        #expect(await decider.requests.count == 1)
     }
 
     @Test func voiceOnlyConfirmsNewFactsWithExactAnswer() async throws {
-        let (path, container, app, model, decider) = try fixture()
-        defer { clean(path, container) }
+        let (path, _, app, model, decider) = try fixture()
+        defer { removeDatabase(path) }
         model.suppressAutomaticCaptureForTests = true
         model.setSpokenReplies(false)
         model.setQuietMode(false)
@@ -201,12 +184,12 @@ private actor CountingDecider: AssistantDeciding {
         await voice("no thanks", app: app, model: model)
         // The confirmation consumed the final automatic listen; this is a fresh turn.
         #expect(model.assistant == .answer("No evidence."))
-        #expect(await decider.calls == 1)
+        #expect(await decider.requests.count == 1)
     }
 
     @Test func dismissAndDuplicateDoNotCreateAnotherFact() async throws {
-        let (path, container, app, model, decider) = try fixture()
-        defer { clean(path, container) }
+        let (path, _, app, model, decider) = try fixture()
+        defer { removeDatabase(path) }
         #expect(await model.submitTypedRequest("Riya\u{27}s usual is tea"))
         model.dismissAssistant()
         #expect(await model.submitTypedRequest("yes"))
@@ -216,12 +199,12 @@ private actor CountingDecider: AssistantDeciding {
         await model.saveProposalCard(card.id)
         #expect(await model.submitTypedRequest("Riya\u{27}s usual is tea"))
         #expect(model.assistant == .answer("I already have that."))
-        #expect(await decider.calls == 1)
+        #expect(await decider.requests.count == 1)
     }
 
     @Test func typedInputAndNewVoiceTurnDiscardVoiceCard() async throws {
-        let (path, container, app, model, decider) = try fixture()
-        defer { clean(path, container) }
+        let (path, _, app, model, decider) = try fixture()
+        defer { removeDatabase(path) }
         model.suppressAutomaticCaptureForTests = true
         model.setSpokenReplies(false)
         model.setQuietMode(false)
@@ -231,7 +214,7 @@ private actor CountingDecider: AssistantDeciding {
         guard case .contextProposals = model.assistant else { Issue.record("Voice card"); return }
         #expect(await model.submitTypedRequest("yes"))
         #expect(try await app.memory.fact(forKey: "person/riya/usual") == nil)
-        #expect(await decider.calls == 1)
+        #expect(await decider.requests.count == 1)
         await voice("Riya\u{27}s usual is coffee", app: app, model: model)
         guard case .contextProposals = model.assistant else { Issue.record("New voice card"); return }
         model.beginVoiceTurn()
@@ -240,8 +223,8 @@ private actor CountingDecider: AssistantDeciding {
     }
 
     @Test func stopAndBackgroundDiscardVoiceCard() async throws {
-        let (path, container, app, model, _) = try fixture()
-        defer { clean(path, container) }
+        let (path, _, app, model, _) = try fixture()
+        defer { removeDatabase(path) }
         model.suppressAutomaticCaptureForTests = true
         model.setSpokenReplies(false)
         model.setQuietMode(false)
@@ -260,23 +243,19 @@ private actor CountingDecider: AssistantDeciding {
     }
 
     @Test func publishFailureDoesNotRollBackFact() async throws {
-        let container = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: container, withIntermediateDirectories: true)
-        let store = SuggestionSnapshotStore(containerURL: container)
-        let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".sqlite")
-        let app = try AppComposition.isolatedForTests(historyPath: path, suggestionsContainer: container,
-            writer: { snapshot in
-                if !snapshot.entries.isEmpty { throw PublishFixtureFailure.failed }
-                try store.write(snapshot)
-            })
-        let model = HomeViewModel(app: app)
+        let path = temporaryDatabase()
+        let store = SuggestionSnapshotStore(containerURL: path.appendingPathExtension("suggestions"))
+        let (_, app, model) = try makeTestApp(path: path, writer: { snapshot in
+            if !snapshot.entries.isEmpty { throw PublishFixtureFailure.failed }
+            try store.write(snapshot)
+        })
         let noticeDelivery = AsyncStream<Void>.makeStream()
         let originalHandler = app.onPublishFailure
         app.onPublishFailure = { message in
             originalHandler?(message)
             noticeDelivery.continuation.yield(())
         }
-        defer { clean(path, container); noticeDelivery.continuation.finish() }
+        defer { removeDatabase(path); noticeDelivery.continuation.finish() }
         #expect(await model.submitTypedRequest("Riya\u{27}s usual is tea"))
         guard case .contextProposals(let card) = model.assistant else { Issue.record("Card"); return }
         await model.saveProposalCard(card.id)
@@ -294,17 +273,17 @@ private actor CountingDecider: AssistantDeciding {
     }
 
     @Test func missingCaptureFallsThroughToDecider() async throws {
-        let (path, container, _, model, decider) = try fixture()
-        defer { clean(path, container) }
+        let (path, _, _, model, decider) = try fixture()
+        defer { removeDatabase(path) }
         // Simulates a swallowed history insert: the response has no source turn.
         await model.respond(to: CaptureResult(raw: "hello", shipped: "hello"), voiceFollowUp: false)
-        #expect(await decider.calls == 1)
+        #expect(await decider.requests.count == 1)
         #expect(model.assistant == .answer("No evidence."))
     }
 
     @Test func voiceYesWithFailedSaveReportsFailure() async throws {
-        let (path, container, app, model, _) = try fixture()
-        defer { clean(path, container) }
+        let (path, _, app, model, _) = try fixture()
+        defer { removeDatabase(path) }
         model.suppressAutomaticCaptureForTests = true
         model.setSpokenReplies(false)
         model.setQuietMode(false)
@@ -320,8 +299,8 @@ private actor CountingDecider: AssistantDeciding {
     }
 
     @Test func keyboardDictationProducesNoCard() async throws {
-        let (path, container, app, model, decider) = try fixture()
-        defer { clean(path, container) }
+        let (path, _, app, model, decider) = try fixture()
+        defer { removeDatabase(path) }
         model.suppressAutomaticCaptureForTests = true
         model.setSpokenReplies(false)
         model.setQuietMode(false)
@@ -343,7 +322,7 @@ private actor CountingDecider: AssistantDeciding {
         try await Task.sleep(for: .seconds(1))
         keyboardObserver.cancel()
         #expect(model.assistant == nil)
-        #expect(await decider.calls == 0)
+        #expect(await decider.requests.count == 0)
         #expect(try await app.memory.fact(forKey: "person/riya/usual") == nil)
 
         await app.session.disarm()
@@ -368,7 +347,7 @@ private actor CountingDecider: AssistantDeciding {
 
     @Test func oldRememberToolRepublishes() async throws {
         let (path, container, app, model, _) = try fixture()
-        defer { clean(path, container) }
+        defer { removeDatabase(path) }
         #expect(await model.submitTypedRequest("Remember my sister is Riya"))
         #expect(await model.submitTypedRequest("yes"))
         #expect(try await app.memory.fact(forKey: "my/sister")?.value == "Riya")
@@ -377,7 +356,7 @@ private actor CountingDecider: AssistantDeciding {
 
     @Test func listingOrdersRecentUseAndPublishesRecentFact() async throws {
         let (path, container, app, _, _) = try fixture()
-        defer { clean(path, container) }
+        defer { removeDatabase(path) }
         let source = try await app.memory.appendTurn(session: UUID(), role: .user, text: "old and new", at: .now)
         let old = try await app.memory.setFact(.init(key: "my/old", value: "old", sourceTurn: source.lsn,
                      confidence: 1, lastUsed: Date(timeIntervalSince1970: 100), entityID: nil), ifLSN: nil)
@@ -389,7 +368,7 @@ private actor CountingDecider: AssistantDeciding {
     }
     @Test func newestRevisionSurvivesLastUsedCapAndRelaunch() async throws {
         let (path, container, app, _, _) = try fixture()
-        defer { clean(path, container) }
+        defer { removeDatabase(path) }
         let source = try await app.memory.appendTurn(session: UUID(), role: .user, text: "my facts", at: .now)
         for index in 0..<100 {
             _ = try await app.memory.setFact(.init(key: "my/older-\(index)", value: "value-\(index)",

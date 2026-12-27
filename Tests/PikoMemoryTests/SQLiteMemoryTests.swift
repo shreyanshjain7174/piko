@@ -3,40 +3,10 @@ import Foundation
 import SQLite3
 @testable import PikoMemory
 import PikoKit
-
-@Test("PikoMemoryTests target compiles and runs")
-func targetIsWired() {
-    #expect(EphemeralMemory.self is (any Memory.Type))
-}
+import PikoTestSupport
 
 private func temporaryDatabaseURL() -> URL {
     FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".sqlite")
-}
-
-private final class SQLiteAppendGate: @unchecked Sendable {
-    private let lock = NSLock()
-    private let releaseCommit = DispatchSemaphore(value: 0)
-    private var hasArrived = false
-
-    func pauseAfterInsert() {
-        lock.lock()
-        hasArrived = true
-        lock.unlock()
-        releaseCommit.wait()
-    }
-
-    func waitUntilArrived() async {
-        for _ in 0..<1_000 {
-            let arrived = lock.withLock { hasArrived }
-            if arrived { return }
-            await Task.yield()
-        }
-        Issue.record("The conditional append never reached the after-insert hook")
-    }
-
-    func release() {
-        releaseCommit.signal()
-    }
 }
 
 private func assertRecordAndSearchRoundTrips(_ memory: some Memory) async {
@@ -288,7 +258,7 @@ func cancelledAppendDoesNotCommit() async throws {
     let capture = CaptureResult(raw: "pending", shipped: "pending")
     await memory.record(capture)
     let permit = MemoryTurnCommitPermit()
-    let gate = SQLiteAppendGate()
+    let gate = BlockingGate()
     let task = Task {
         return try await memory.appendTurn(
             session: capture.id,
@@ -296,10 +266,10 @@ func cancelledAppendDoesNotCommit() async throws {
             text: "late",
             at: .now,
             commitToken: permit.token(),
-            beforeCommit: { gate.pauseAfterInsert() }
+            beforeCommit: { gate.pause() }
         )
     }
-    await gate.waitUntilArrived()
+    try await gate.arrived()
     task.cancel()
     gate.release()
 
@@ -341,7 +311,7 @@ func conditionalAppendRollsBackBeforeCommit() async throws {
     let memory = try SQLiteMemory(path: path)
     let capture = CaptureResult(raw: "pending", shipped: "pending")
     await memory.record(capture)
-    let gate = SQLiteAppendCommitGate()
+    let gate = BlockingGate()
     let task = Task {
         try await memory.appendTurn(
             session: capture.id,
@@ -352,7 +322,7 @@ func conditionalAppendRollsBackBeforeCommit() async throws {
             beforeCommit: { gate.pause() }
         )
     }
-    await gate.waitUntilArrived()
+    try await gate.arrived()
     task.cancel()
     gate.release()
 
@@ -361,41 +331,5 @@ func conditionalAppendRollsBackBeforeCommit() async throws {
         Issue.record("Expected cancellation before commit")
     } catch is CancellationError {}
     #expect(try await memory.turns(in: capture.id, limit: 10).map(\.role) == [.user])
-}
-
-private final class SQLiteAppendCommitGate: @unchecked Sendable {
-    private let condition = NSCondition()
-    private var didArrive = false
-    private var shouldRelease = false
-    private var observer: CheckedContinuation<Void, Never>?
-
-    func pause() {
-        condition.lock()
-        didArrive = true
-        observer?.resume()
-        observer = nil
-        while !shouldRelease { condition.wait() }
-        condition.unlock()
-    }
-
-    func waitUntilArrived() async {
-        await withCheckedContinuation { continuation in
-            condition.lock()
-            if didArrive {
-                condition.unlock()
-                continuation.resume()
-            } else {
-                observer = continuation
-                condition.unlock()
-            }
-        }
-    }
-
-    func release() {
-        condition.lock()
-        shouldRelease = true
-        condition.broadcast()
-        condition.unlock()
-    }
 }
 

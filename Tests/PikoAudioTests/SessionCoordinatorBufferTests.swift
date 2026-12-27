@@ -4,6 +4,7 @@ import Foundation
 import Testing
 @testable import PikoAudio
 @testable import PikoKit
+import PikoTestSupport
 
 /// Buffer-stream lifecycle for `SessionCoordinator`: idle until `startCapture()`, yields
 /// while capturing, silent after `stopCapture()`, and safe to `disarm()` mid-capture.

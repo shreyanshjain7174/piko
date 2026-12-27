@@ -104,7 +104,7 @@ targets:
   PikoAppTests:
     type: bundle.unit-test
     platform: iOS
-    sources: [../Tests/PikoAppTests]
+    sources: [../Tests/PikoAppTests, ../Tests/Support]
     dependencies:
       - target: Piko
       - package: Piko

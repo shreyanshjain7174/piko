@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 import PikoKit
+import PikoTestSupport
 @testable import PikoBrain
 
 private struct FakeSession: Equatable {
@@ -291,13 +292,7 @@ struct DecisionModelWarmerTests {
     }
 
     @Test func assistantDecidingReportsOnDeviceModelUsageViaProtocol() {
-        struct StubDecider: AssistantDeciding {
-            func decide(_ request: String, context: DecisionContext, tools: [ToolDescriptor],
-                        now: Date) async throws -> DecisionResult {
-                .init(decision: .unknown("stub"), source: .rules(reason: "stub"))
-            }
-        }
-        let stub: any AssistantDeciding = StubDecider()
+        let stub: any AssistantDeciding = ScriptedDecider()
         let model: any AssistantDeciding = ModelDecider(generate: { _, _, _ in
             .init(kind: "unknown", reply: "stub", steps: [])
         })

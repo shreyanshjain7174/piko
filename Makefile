@@ -1,10 +1,16 @@
-.PHONY: project open test build clean setup lint
+.PHONY: project open check check-fast test build clean setup lint
 
 project:   ## regenerate the Xcode project from App/project.yml
 	cd App && xcodegen generate
 
 open: project
 	open App/Piko.xcodeproj
+
+check:     ## every test and scan, side by side
+	./scripts/check.sh
+
+check-fast: ## module tests and the keyboard check
+	./scripts/check.sh --fast
 
 test:      ## module tests, no simulator needed
 	swift build

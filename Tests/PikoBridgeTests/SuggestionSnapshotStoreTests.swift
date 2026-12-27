@@ -46,7 +46,15 @@ import Testing
         #expect(store.read() == .empty)
     }
 
-    @Test func duplicateKeysFailWholeSnapshot() throws {
+    @Test("One bad entry in the file fails the whole snapshot", arguments: [
+        ("home", "Mumbai"), // the key is there twice
+        ("hint", "abcde1234f"),
+        ("my/id", "2345.6789.0123"),
+        ("usual", "4111,1111,1111,1111"),
+        ("usual", "+91 98450 12345, 234567890124"),
+        ("hint", "your code is 123456"),
+    ])
+    func badEntryFailsWholeSnapshot(key: String, value: String) throws {
         let directory = try container()
         defer { try? FileManager.default.removeItem(at: directory) }
         let store = SuggestionSnapshotStore(containerURL: directory)
@@ -54,83 +62,7 @@ import Testing
         try store.write(SuggestionSnapshot.build(from: [fact("home", "Pune", lsn: 1)]))
         var object = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
         var entries = try #require(object["entries"] as? [[String: Any]])
-        entries.append(["key": "home", "label": "home", "value": "Mumbai", "factLSN": 2])
-        object["entries"] = entries
-        object["revision"] = 2
-        try JSONSerialization.data(withJSONObject: object).write(to: file)
-        #expect(store.read() == .empty)
-    }
-
-    @Test func lowercasePANInFileFailsWholeSnapshot() throws {
-        let directory = try container()
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let store = SuggestionSnapshotStore(containerURL: directory)
-        let file = directory.appendingPathComponent(AppGroup.suggestionsFile)
-        try store.write(SuggestionSnapshot.build(from: [fact("home", "Pune", lsn: 1)]))
-        var object = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
-        var entries = try #require(object["entries"] as? [[String: Any]])
-        entries.append(["key": "hint", "label": "hint", "value": "abcde1234f", "factLSN": 2])
-        object["entries"] = entries
-        object["revision"] = 2
-        try JSONSerialization.data(withJSONObject: object).write(to: file)
-        #expect(store.read() == .empty)
-    }
-
-    @Test func dottedAadhaarInFileFailsWholeSnapshot() throws {
-        let directory = try container()
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let store = SuggestionSnapshotStore(containerURL: directory)
-        let file = directory.appendingPathComponent(AppGroup.suggestionsFile)
-        try store.write(SuggestionSnapshot.build(from: [fact("home", "Pune", lsn: 1)]))
-        var object = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
-        var entries = try #require(object["entries"] as? [[String: Any]])
-        entries.append(["key": "my/id", "label": "my/id", "value": "2345.6789.0123", "factLSN": 2])
-        object["entries"] = entries
-        object["revision"] = 2
-        try JSONSerialization.data(withJSONObject: object).write(to: file)
-        #expect(store.read() == .empty)
-    }
-
-    @Test func commaCardInFileFailsWholeSnapshot() throws {
-        let directory = try container()
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let store = SuggestionSnapshotStore(containerURL: directory)
-        let file = directory.appendingPathComponent(AppGroup.suggestionsFile)
-        try store.write(SuggestionSnapshot.build(from: [fact("home", "Pune", lsn: 1)]))
-        var object = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
-        var entries = try #require(object["entries"] as? [[String: Any]])
-        entries.append(["key": "usual", "label": "usual", "value": "4111,1111,1111,1111", "factLSN": 2])
-        object["entries"] = entries
-        object["revision"] = 2
-        try JSONSerialization.data(withJSONObject: object).write(to: file)
-        #expect(store.read() == .empty)
-    }
-
-    @Test func phoneFollowedByAadhaarInFileFailsWholeSnapshot() throws {
-        let directory = try container()
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let store = SuggestionSnapshotStore(containerURL: directory)
-        let file = directory.appendingPathComponent(AppGroup.suggestionsFile)
-        try store.write(SuggestionSnapshot.build(from: [fact("home", "Pune", lsn: 1)]))
-        var object = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
-        var entries = try #require(object["entries"] as? [[String: Any]])
-        entries.append(["key": "usual", "label": "usual",
-                        "value": "+91 98450 12345, 234567890124", "factLSN": 2])
-        object["entries"] = entries
-        object["revision"] = 2
-        try JSONSerialization.data(withJSONObject: object).write(to: file)
-        #expect(store.read() == .empty)
-    }
-
-    @Test func injectedSensitiveEntryFailsWholeSnapshot() throws {
-        let directory = try container()
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let store = SuggestionSnapshotStore(containerURL: directory)
-        let file = directory.appendingPathComponent(AppGroup.suggestionsFile)
-        try store.write(SuggestionSnapshot.build(from: [fact("home", "Pune", lsn: 1)]))
-        var object = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
-        var entries = try #require(object["entries"] as? [[String: Any]])
-        entries.append(["key": "hint", "label": "hint", "value": "your code is 123456", "factLSN": 2])
+        entries.append(["key": key, "label": key, "value": value, "factLSN": 2])
         object["entries"] = entries
         object["revision"] = 2
         try JSONSerialization.data(withJSONObject: object).write(to: file)
