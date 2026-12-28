@@ -28,19 +28,28 @@ struct MeasureTests {
         }
     }
 
-    @Test(arguments: [
-        "What can you do for me?", "Tell me a joke", "I had a rough day", "What time is it?", "I can't sleep",
-        "Can you help me plan my weekend?", "Why is the sky blue?", "What's the weather tomorrow?",
-        "Remind me to call the dentist tomorrow at 5", "Text Sam are you coming?", "Set a timer for 10 minutes",
-        "Save a note that the blue umbrella is in the car",
-    ])
-    func answers(question: String) async throws {
-        _ = await DecisionModelWarmer.shared.prewarm(personality: .warm, tools: tools)
-        try await Task.sleep(for: .seconds(1)) // About as long as they would be speaking.
-        let asked = ContinuousClock.now
-        let result = try await ModelDecider().decide(question, tools: tools, now: .now)
-        let name = question.split(separator: " ").joined(separator: "_")
-        print("MEASURE", name, "-", asked.duration(to: .now).seconds, "|", question, "|", describe(result.decision))
+    /// Everyday requests, said the way people say them. Scored on what Piko decides, not on its words.
+    @Test func answers() async throws {
+        var right = 0
+        for prompt in Everyday.requests {
+            _ = await DecisionModelWarmer.shared.prewarm(personality: .warm, tools: tools)
+            try await Task.sleep(for: .milliseconds(500))
+            let asked = ContinuousClock.now
+            let result = try await ModelDecider().decide(prompt.text, tools: tools, now: .now)
+            let took = asked.duration(to: .now).seconds
+            let score = DecisionBenchmark.score(prompt, result: result)
+            let kept = Everyday.kept[prompt.text].map(describe(result.decision).lowercased().contains) ?? true
+            let good = score.productPass && kept
+            if good { right += 1 }
+            print("MEASURE", prompt.text.replacing(" ", with: "_"), good ? "ok" : "WRONG", took,
+                  "|", prompt.text, "|", describe(result.decision))
+            if !good, let input = DecisionPrompt.make(prompt.text, context: .init(), tools: tools) {
+                let draft = try await FoundationModelsDeciding.generate(
+                    instructions: input.instructions, prompt: input.prompt, offered: input.offered)
+                print("DRAFT", prompt.text, "=>", draft, result.source)
+            }
+        }
+        print("MEASURED \(right) of \(Everyday.requests.count) right")
     }
 
     private struct Heard {

@@ -63,6 +63,23 @@ and `EarlyThinking` looks for a note and asks the model with them. The finished 
 if its words (closing punctuation aside), facts and tools are the same; otherwise it is dropped. Nothing is
 saved, done or shown early, and an action is planned again if a "?" arrived late.
 
+### Talk or act
+
+The model decides this, not a list of command words. `FoundationModelsDeciding` asks it two short
+questions in one session: which offered actions they want (or `talk`, or `recall` for something in
+their own life), then only the blanks for those actions, such as who a message is for and what it
+says (`ActionForm`). Named blanks keep it to the user's words. A blank it needs and did not get
+becomes a question.
+
+`ModelDecider` then checks every word and date against what was said, and against what Piko was
+told for a recalled answer. Command words still do two smaller jobs: a few exact commands ("set a
+timer for 10 minutes") skip the model, and an action asked for without one is always read back first.
+
+The questions cost about 0.7 s each on a Mac. Running the chat reply beside them does not help: the
+model answers one thing at a time.
+
+`make measure WHAT=answers` scores this on everyday requests (`Tests/PikoMeasureTests/Everyday.swift`).
+
 ## Module graph
 
 ```

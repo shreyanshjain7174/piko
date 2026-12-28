@@ -336,14 +336,12 @@ struct PhoneActionTests {
         #expect(!inventedCalls.contains { $0.text.contains("Lalbagh") })
         guard case .rules = invented.source else { Issue.record("parser act labelled model"); return }
 
-        // "directions" alone is not a maps command.
+        // "directions" alone is not a maps command: if the model takes it for one, Piko asks first.
         for question in ["What are directions in Swift?", "Directions in Swift?"] {
             let result = try await ModelDecider(generate: { _, _, _ in
                 .init(kind: "act", reply: "", steps: [.init(tool: ToolName.maps, text: "Swift", when: nil)])
             }).decide(question, context: .init(), tools: tools, now: now)
-            guard case .unknown = result.decision else {
-                Issue.record("\(question) must not become a maps action, got \(result.decision)"); continue
-            }
+            #expect(result.requiresExplicitConfirmation, "\(question) opened Maps without asking")
         }
     }
 }

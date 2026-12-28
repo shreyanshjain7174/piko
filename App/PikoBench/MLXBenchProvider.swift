@@ -9,7 +9,7 @@ import PikoBrain
 import Tokenizers
 
 /// On-device open SLM via MLX, adapted to `FoundationModels.LanguageModel` so it shares the
-/// `@Generable GeneratedDecision` path with AFM. Weights download from Hugging Face on first run.
+/// `FoundationModelsDeciding` form with AFM. Weights download from Hugging Face on first run.
 enum MLXBenchProvider {
     static let defaultName = "qwen3-1.7b"
 
@@ -38,9 +38,9 @@ enum MLXBenchProvider {
         } catch {
             return .unavailable(label: label, reason: "preload failed: \(error)")
         }
-        return .ready(label: label) { instructions, prompt, _ in
+        return .ready(label: label) { instructions, prompt, offered in
             try await DevelopmentFoundationModelsDeciding.generate(model: model, instructions: instructions,
-                                                                   prompt: prompt)
+                                                                   prompt: prompt, offered: offered)
         }
     }
 }

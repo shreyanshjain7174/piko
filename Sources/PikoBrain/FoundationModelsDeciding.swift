@@ -4,30 +4,62 @@ import FoundationModels
 import PikoKit
 
 @available(iOS 26.0, *)
-@Generable
-struct DecisionStep {
-    @Guide(description: "Exact name of an offered action tool. Never use a memory tool.")
-    var tool: String
-    @Guide(description: "Only the user's words for this action. Never add prefixes like Reminder: or tool descriptions. Keep recipient and body together for messages/emails.")
-    var text: String
-    @Guide(description: "Exact spoken date/time words from the current request ONLY for reminder.create, calendar.create, checkin.schedule; empty string otherwise.")
-    var when: String
-}
-
-@available(iOS 26.0, *)
-@Generable
-struct GeneratedDecision {
-    @Guide(description: "One of answer, ask, act or unknown", .anyOf(["answer", "ask", "act", "unknown"]))
-    var kind: String
-    @Guide(description: "For act only, 1 to 5 steps using the offered tools. Empty array otherwise.")
-    var steps: [DecisionStep]
-    @Guide(description: "Empty string when kind is act. Otherwise a concise answer, one question ending in ?, or honest unknown.")
-    var reply: String
-}
-
-@available(iOS 26.0, *)
 enum FoundationModelsDeciding {
-    static func generate(instructions: String, prompt: String) async throws -> ModelDecider.Draft {
+    private typealias Schema = DynamicGenerationSchema
+
+    /// Two short questions in one session: what they need, then only the blanks for that.
+    /// One form for everything took several times as long, and let the model act without saying what to do.
+    private static func draft(in session: LanguageModelSession, prompt: String,
+                              offered: [ToolDescriptor]) async throws -> ModelDecider.Draft {
+        let options = GenerationOptions(samplingMode: .greedy)
+        let need = Schema(name: "Need", anyOf: ["talk", "recall"] + offered.map(\.name))
+        let needs = try await session.respond(
+            to: prompt,
+            schema: GenerationSchema(root: Schema(name: "Needs", properties: [
+                .init(name: "needs", schema: Schema(arrayOf: need, minimumElements: 1, maximumElements: 5)),
+            ]), dependencies: []),
+            options: options).content.value([String].self, forProperty: "needs")
+        // Talk or recall next to an action means it was not sure they asked for one.
+        if needs.contains("talk") { return .init(kind: "talk", reply: "", steps: []) }
+        if needs.contains("recall") {
+            let blanks = Schema(name: "Recall", properties: [
+                .init(name: "answer", description: "The answer, only if the quoted evidence gives it.",
+                      schema: Schema(type: String.self), isOptional: true),
+            ])
+            let answer = try await session.respond(
+                to: "Answer from the quoted evidence. Leave the answer out if it is not there.",
+                schema: GenerationSchema(root: blanks, dependencies: []), options: options)
+                .content.value(String?.self, forProperty: "answer")
+            return answer.map { .init(kind: "recall", reply: $0, steps: []) }
+                ?? .init(kind: "unknown", reply: "Unknown.", steps: [])
+        }
+        let forms = needs.enumerated().map { (name: "step\($0.offset + 1)", tool: $0.element, form: ActionForm.form(for: $0.element)) }
+        let blanks = Schema(name: "Blanks", properties: forms.map { step in
+            .init(name: step.name, schema: Schema(name: step.name, properties: step.form.blanks.map {
+                .init(name: $0.name, description: $0.question == nil ? $0.hint : "\($0.hint), or empty if they did not say",
+                      schema: Schema(type: String.self), isOptional: $0.question == nil)
+            }))
+        })
+        let filled = try await session.respond(
+            to: """
+                Fill in the blanks for \(needs.joined(separator: ", then ")) in their own words, copied from the \
+                current request. Leave out what they did not say.
+                """,
+            schema: GenerationSchema(root: blanks, dependencies: []), options: options).content
+        var steps: [ModelPlanner.Draft] = []
+        for step in forms {
+            let content = try filled.value(GeneratedContent.self, forProperty: step.name)
+            var said: [String: String] = [:]
+            for blank in step.form.blanks { said[blank.name] = try content.value(String?.self, forProperty: blank.name) }
+            let draft = step.form.draft(tool: step.tool, said: said)
+            guard draft.kind == "act" else { return draft }
+            steps += draft.steps
+        }
+        return .init(kind: "act", reply: "", steps: steps)
+    }
+
+    static func generate(instructions: String, prompt: String,
+                         offered: [ToolDescriptor]) async throws -> ModelDecider.Draft {
         switch SystemLanguageModel.default.availability {
         case .available:
             break
@@ -45,15 +77,7 @@ enum FoundationModelsDeciding {
         #if DEBUG
         FileHandle.standardOutput.write(Data("PIKO_PREWARM reused=\(acquired.reused)\n".utf8))
         #endif
-        let response = try await acquired.session.respond(to: prompt, generating: GeneratedDecision.self,
-                                                          options: GenerationOptions(samplingMode: .greedy))
-        let steps = response.content.steps.map {
-            ModelPlanner.Draft(tool: $0.tool, text: $0.text, when: $0.when.isEmpty ? nil : $0.when)
-        }
-        // On-device 3B models often emit a polite confirmation line even on `act`; Piko's
-        // Conversation owns action read-backs, so only empty-step `act` stays malformed.
-        let reply = (response.content.kind == "act" && !steps.isEmpty) ? "" : response.content.reply
-        return ModelDecider.Draft(kind: response.content.kind, reply: reply, steps: steps)
+        return try await draft(in: acquired.session, prompt: prompt, offered: offered)
     }
 
     #if DEBUG
@@ -61,17 +85,12 @@ enum FoundationModelsDeciding {
     static func generate<Model: LanguageModel>(
         model: Model,
         instructions: String,
-        prompt: String
+        prompt: String,
+        offered: [ToolDescriptor]
     ) async throws -> ModelDecider.Draft {
         // One clean request, with no tools or retained transcript.
         let session = LanguageModelSession(model: model, instructions: instructions)
-        let response = try await session.respond(to: prompt, generating: GeneratedDecision.self,
-                                                 options: GenerationOptions(samplingMode: .greedy))
-        let steps = response.content.steps.map {
-            ModelPlanner.Draft(tool: $0.tool, text: $0.text, when: $0.when.isEmpty ? nil : $0.when)
-        }
-        let reply = (response.content.kind == "act" && !steps.isEmpty) ? "" : response.content.reply
-        return ModelDecider.Draft(kind: response.content.kind, reply: reply, steps: steps)
+        return try await draft(in: session, prompt: prompt, offered: offered)
     }
     #endif
 }
@@ -82,12 +101,14 @@ public enum DevelopmentFoundationModelsDeciding {
     public static func generate<Model: LanguageModel>(
         model: Model,
         instructions: String,
-        prompt: String
+        prompt: String,
+        offered: [ToolDescriptor]
     ) async throws -> ModelDecider.Draft {
         try await FoundationModelsDeciding.generate(
             model: model,
             instructions: instructions,
-            prompt: prompt
+            prompt: prompt,
+            offered: offered
         )
     }
 }

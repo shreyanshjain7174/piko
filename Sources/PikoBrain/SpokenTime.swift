@@ -51,6 +51,9 @@ public enum SpokenDate {
     /// Resolves `phrase`. When the phrase names only a day, a time spoken right after it in
     /// `context` is used ("on Friday at four").
     public static func resolve(_ phrase: String, context: String, now: Date) -> SpokenWhen? {
+        if let ahead = ahead(in: phrase) {
+            return SpokenWhen(date: now.addingTimeInterval(ahead.seconds), hasTime: true)
+        }
         let calendar = Calendar.current
         let day = spokenDay(in: phrase, now: now)
         var time = times(in: phrase).last.map { ($0.hour, $0.minute) } ?? partOfDayTime(in: phrase)
@@ -69,6 +72,22 @@ public enum SpokenDate {
         return SpokenWhen(date: date, hasTime: true)
     }
 
+    /// "in 20 minutes", "in half an hour", "in an hour and 10 minutes".
+    private static func ahead(in text: String) -> (seconds: TimeInterval, range: Range<String.Index>)? {
+        guard let lead = text.range(of: #"\bin\s+(?=(half|an?|\d|[a-z-]+\s+(hour|minute|second)))"#,
+                                    options: [.regularExpression, .caseInsensitive]) else { return nil }
+        var end = lead.upperBound
+        let ranges = PhoneActionParser.timerDurations(in: text).ranges.sorted { $0.lowerBound < $1.lowerBound }
+        for range in ranges where range.lowerBound >= end {
+            let gap = text[end..<range.lowerBound].trimmingCharacters(in: .whitespaces).lowercased()
+            guard gap.isEmpty || (gap == "and" && end > lead.upperBound) else { break }
+            end = range.upperBound
+        }
+        guard end > lead.upperBound else { return nil }
+        return (PhoneActionParser.timerDurations(in: String(text[lead.upperBound..<end])).totalSeconds,
+                lead.lowerBound..<end)
+    }
+
     public static func parse(_ phrase: String, now: Date) -> Date? {
         resolve(phrase, context: "", now: now)?.date
     }
@@ -79,6 +98,7 @@ public enum SpokenDate {
         guard when != nil else { return (text, nil) }
         var ranges = times(in: text).map(\.range)
         ranges += matches(partOfDay, in: text) + matches(dayWords, in: text)
+        if let ahead = ahead(in: text) { ranges.append(ahead.range) }
         if let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.date.rawValue) {
             ranges += detector.matches(in: text, range: NSRange(text.startIndex..., in: text))
                 .compactMap { Range($0.range, in: text) }
