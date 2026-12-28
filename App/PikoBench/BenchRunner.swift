@@ -187,9 +187,9 @@ enum BenchRunner {
         if case .unavailable(let reason) = model.availability {
             return .unavailable(label: label, reason: "\(reason)")
         }
-        return .ready(label: label) { instructions, prompt, _ in
+        return .ready(label: label) { instructions, prompt, offered in
             try await DevelopmentFoundationModelsDeciding.generate(model: model, instructions: instructions,
-                                                                   prompt: prompt)
+                                                                   prompt: prompt, offered: offered)
         }
     }
 

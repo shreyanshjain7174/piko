@@ -270,11 +270,12 @@ enum PlanProbe {
                     descriptors: descriptors,
                     now: .now,
                     talk: ModelDecider.defaultTalk
-                ) { instructions, prompt, _ in
+                ) { instructions, prompt, offered in
                     let draft = try await DevelopmentFoundationModelsDeciding.generate(
                         model: SystemLanguageModel.default,
                         instructions: instructions,
-                        prompt: prompt
+                        prompt: prompt,
+                        offered: offered
                     )
                     await box.set(draft)
                     return draft

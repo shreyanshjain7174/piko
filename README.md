@@ -70,7 +70,7 @@ Run it before a pull request, because CI only runs the fast part.
 
 ```bash
 make measure                # spoken clips: when listening ended and when the reply was ready
-make measure WHAT=answers   # everyday questions: the reply and how long it took
+make measure WHAT=answers   # everyday requests: what Piko decided, how long it took and how many were right
 ```
 
 `make measure` runs Piko's own speech, turn and model code on this Mac and shows the last run beside the new

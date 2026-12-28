@@ -245,7 +245,7 @@ public enum PhoneActionParser {
         return timerDurations(in: trimmed).ranges.count
     }
 
-    private static func timerDurations(in trimmed: String) -> (totalSeconds: TimeInterval, ranges: [Range<String.Index>]) {
+    static func timerDurations(in trimmed: String) -> (totalSeconds: TimeInterval, ranges: [Range<String.Index>]) {
         var totalSeconds: TimeInterval = 0
         var consumedRanges: [Range<String.Index>] = []
         let nsRange = NSRange(trimmed.startIndex..., in: trimmed)

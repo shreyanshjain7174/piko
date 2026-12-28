@@ -36,6 +36,19 @@ import Testing
         #expect(hm(SpokenDate.resolve("at 10:30", context: "", now: now)) == "5-10:30")
     }
 
+    @Test(arguments: [
+        ("remind me in 20 minutes to check the oven", 20, "remind me to check the oven"),
+        ("check the oven in half an hour", 30, "check the oven"),
+        ("call Sam in an hour and 10 minutes", 70, "call Sam"),
+        ("read in bed for 20 minutes", nil, "read in bed for 20 minutes"),
+        ("finish 2 chapters in a day", nil, "finish 2 chapters in a day"),
+    ])
+    func aTimeFromNow(said: String, minutes: Double?, title: String) {
+        let when = SpokenDate.resolve(said, context: said, now: now)
+        #expect(when == minutes.map { SpokenWhen(date: now.addingTimeInterval($0 * 60), hasTime: true) })
+        #expect(SpokenDate.removing(from: said, now: now).text == title)
+    }
+
     @Test func pastTimeWithoutADayRollsToTomorrow() {
         #expect(hm(SpokenDate.resolve("4 PM", context: "", now: now)) == "5-16:00")
         #expect(hm(SpokenDate.resolve("11 pm", context: "", now: now)) == "4-23:00")

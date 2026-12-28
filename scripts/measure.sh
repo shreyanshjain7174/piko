@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Times Piko's own speech, turn and model code on this Mac, next to the last run.
 #   scripts/measure.sh turn      spoken clips: when listening ended and when the reply was ready
-#   scripts/measure.sh answers   typed questions: the reply and how long it took
+#   scripts/measure.sh answers   everyday requests: what Piko decided, and how long it took
 # Nothing else should be busy on the Mac meanwhile. These are not iPhone numbers.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -9,7 +9,7 @@ cd "$(dirname "$0")/.."
 WHAT="${1:-turn}"
 case "$WHAT" in
   turn) TEST='turn()' ;;
-  answers) TEST='answers(question:)' ;;
+  answers) TEST='answers()' ;;
   *) echo "Usage: $0 turn|answers" >&2; exit 2 ;;
 esac
 OUT="$PWD/.build/measure" CLIPS="$PWD/.build/measure/clips"
@@ -52,3 +52,4 @@ awk 'FILENAME == ARGV[1] { last[$1] = $3; next }
        printf "%6s %6s %6s  %s\n", $2, $3, was, substr(line, 1, 110); sum += $3; n++ }
      END { printf "%6s %6.2f         mean of %d\n", "", sum / n, n }' "$OUT/$WHAT.last" "$OUT/$WHAT.new"
 mv "$OUT/$WHAT.new" "$OUT/$WHAT.last"
+sed -n 's/^MEASURED //p' "$OUT/$WHAT.log"

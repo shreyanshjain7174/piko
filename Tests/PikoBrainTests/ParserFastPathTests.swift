@@ -42,6 +42,8 @@ struct ParserFastPathTests {
         let cases: [(String, String, String)] = [
             ("Set a 10 minute timer for pasta", ToolName.timer, "10 minute timer for pasta"),
             ("Set a 5 minute timer for piano", ToolName.timer, "5 minute timer for piano"),
+            ("Set a timer for 10 minutes", ToolName.timer, "timer for 10 minutes"),
+            ("Start a timer for one hour called laundry.", ToolName.timer, "timer for one hour called laundry"),
             ("Directions to Bengaluru Airport", ToolName.maps, "directions to Bengaluru Airport"),
             ("Directions to Athens", ToolName.maps, "directions to Athens"),
             ("Directions to North Station", ToolName.maps, "directions to North Station"),
