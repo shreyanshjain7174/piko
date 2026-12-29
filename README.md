@@ -71,6 +71,7 @@ Run it before a pull request, because CI only runs the fast part.
 ```bash
 make measure                # spoken clips: when listening ended and when the reply was ready
 make measure WHAT=answers   # everyday requests: what Piko decided, how long it took and how many were right
+make measure WHAT=voice     # Bella saying 6 replies: time to the first sound and to the last
 ```
 
 `make measure` runs Piko's own speech, turn and model code on this Mac and shows the last run beside the new
@@ -234,6 +235,7 @@ metrics and actual phone integration tests remain necessary.
 | `Sources/PikoMind` | App-only SQLite owner, versioned schema and in-place history migration |
 | `Sources/PikoMemory` | Memory/ItemStore compatibility adapter and ephemeral test store |
 | `Sources/PikoBridge` | Keyboard ↔ app IPC (Darwin notifications + App Group) |
+| `Sources/PikoVoice` | Bella, Piko's spoken voice, made on the device |
 | `Sources/PikoUI` | The Piko character, skins, shared views |
 | `App/Piko` | Container app target |
 | `App/PikoKeyboard` | Keyboard extension target — stays dumb, stays under 60 MB |

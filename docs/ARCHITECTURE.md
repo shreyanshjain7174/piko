@@ -90,6 +90,7 @@ PikoKit        (types, protocols, no dependencies)
   ├── PikoMind        → PikoKit
   ├── PikoMemory      → PikoKit, PikoMind
   ├── PikoBrain       → PikoKit, PikoMemory
+  ├── PikoVoice       → nothing
   └── PikoUI          → PikoKit
 
 App/Piko          → all of the above
@@ -141,6 +142,20 @@ referenced row is deleted, so retaining facts cannot prevent turn expiry. Entiti
 JSON-text aliases and an optional contact ID; alias indexing is deferred. Embeddings retain
 SQLite rowid-addressable vector blobs with dimensions, model/owner identity and a Float16/int8
 encoding tag. Only turns have vectors so far; facts and entities do not.
+
+**Piko's voice.** Replies are spoken by Bella, a voice of Kokoro-82M (Apache 2.0), from 85 MB of files in the
+app (`models/voice`, laid out by `scripts/prepare-voice-model.py`). `Sources/PikoVoice` holds only the parts of
+FluidAudio 0.18.8 (Apache 2.0) that this voice needs, so there is no download code in it. On 8 sentences it gave
+the same samples as the original, before Piko raised the volume.
+
+- `Narration` makes one sentence at a time, the next while one plays. The first words do not wait for the last.
+- Bella only knows words, so `SpokenText` writes out numbers, times, money and signs first.
+- `Speaker` uses Apple's voice while Bella loads, in the simulator, in a build without the files, and for the
+  rest of a reply if she fails. A memory warning unloads her.
+- She never uses the graphics chip, which iOS denies in the background.
+- Known risk: FluidAudio reports rare crashes inside iOS 27 after about an hour of nonstop speech (issue 889).
+  76 minutes nonstop on an iPhone 17 with iOS 27.3.1 had none, using the original engine.
+- `make measure WHAT=voice` times the first sound: 0.07 to 0.19 seconds on a Mac, not an iPhone.
 
 **Finding a note by meaning.** A bundled 32 MB sentence model (`models/meaning`, built by
 `scripts/prepare-meaning-model.py` from bge-small-en-v1.5, MIT) turns each note into 384 numbers,

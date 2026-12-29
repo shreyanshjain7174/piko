@@ -47,6 +47,11 @@ targets:
         type: folder
         buildPhase: resources
         optional: true
+      # Written by scripts/prepare-voice-model.py. Without it replies use Apple's voice.
+      - path: ../models/voice
+        type: folder
+        buildPhase: resources
+        optional: true
     preBuildScripts:
       - name: Stage verified Whisper benchmark assets
         basedOnDependencyAnalysis: false
@@ -64,7 +69,7 @@ targets:
         SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) PIKO_APP"
     dependencies:
       - package: Piko
-        products: [PikoKit, PikoBridge, PikoAudio, PikoTranscribe, PikoBrain, PikoMemory, PikoPhotos, PikoUI]
+        products: [PikoKit, PikoBridge, PikoAudio, PikoTranscribe, PikoBrain, PikoMemory, PikoPhotos, PikoVoice, PikoUI]
       - target: PikoKeyboard
         embed: true
       - target: PikoWidgets
