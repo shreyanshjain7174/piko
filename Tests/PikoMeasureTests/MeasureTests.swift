@@ -6,6 +6,7 @@ import Foundation
 @testable import PikoBrain
 import PikoKit
 import PikoTranscribe
+import PikoVoice
 import Speech
 import Testing
 
@@ -50,6 +51,30 @@ struct MeasureTests {
             }
         }
         print("MEASURED \(right) of \(Everyday.requests.count) right")
+    }
+
+    /// Bella saying what Piko says. Counts from the finished reply to the first sound, and to the last.
+    @Test func voice() async throws {
+        let folder = URL(filePath: #filePath).deletingLastPathComponent().appending(path: "../../models/voice")
+        let bella = BellaVoice(directory: folder)
+        let began = ContinuousClock.now
+        try await bella.prepare()
+        print("MEASURED \(began.duration(to: .now).seconds) s to load, longer the first time")
+        for (name, reply) in Everyday.replies {
+            let asked = ContinuousClock.now
+            var first: Duration?
+            var spoken = 0
+            let unsaid = await Narration.speak(reply, with: bella, speed: 1.05) { sound in
+                first = first ?? asked.duration(to: .now)
+                spoken += sound.count
+                #expect(sound.allSatisfy { $0.isFinite } && sound.contains { abs($0) > 0.1 }, "\(name): silent or broken")
+                return true
+            }
+            #expect(unsaid == nil, "\(name): \(unsaid ?? "")")
+            // English is spoken at about 15 letters a second. Missing words make a reply too short.
+            #expect(spoken > reply.count * BellaVoice.sampleRate / 30, "\(name): words are missing")
+            print("MEASURE", name, first?.seconds ?? "-", asked.duration(to: .now).seconds, "|", reply, "|")
+        }
     }
 
     private struct Heard {

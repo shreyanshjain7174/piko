@@ -81,5 +81,15 @@ enum Everyday {
         .init(text: "My sister plays the piano", expected: .answer),
         .init(text: "How long should I boil an egg?", expected: .answer),
     ]
+
+    /// Things Piko says, short to long, with numbers and names no word list knows.
+    static let replies = [
+        ("done", "Done."),
+        ("alarm", "Your next alarm is at 6:30."),
+        ("reminder", "I'll remind you to call Riya tomorrow at 9:00 AM."),
+        ("joke", "Why don't scientists trust atoms? They make up everything!"),
+        ("rough", "Oh no, that sounds rough. Do you want to talk about it, or should I tell you a joke?"),
+        ("sky", "Sunlight is made of many colors. The air scatters blue light much more than red, so blue reaches your eyes from every direction. At sunset the light crosses more air, and mostly red is left."),
+    ]
 }
 #endif

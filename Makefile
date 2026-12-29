@@ -12,7 +12,7 @@ check:     ## every test and scan, side by side
 check-fast: ## module tests and the keyboard check
 	./scripts/check.sh --fast
 
-measure:   ## time replies on this Mac: WHAT=turn (spoken clips) or WHAT=answers
+measure:   ## time replies on this Mac: WHAT=turn (spoken clips), answers or voice
 	./scripts/measure.sh $(or $(WHAT),turn)
 
 test:      ## module tests, no simulator needed

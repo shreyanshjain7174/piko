@@ -13,6 +13,7 @@ let package = Package(
         .library(name: "PikoMemory", targets: ["PikoMemory"]),
         .library(name: "PikoMind", targets: ["PikoMind"]),
         .library(name: "PikoPhotos", targets: ["PikoPhotos"]),
+        .library(name: "PikoVoice", targets: ["PikoVoice"]),
         .library(name: "PikoUI", targets: ["PikoUI"]),
         // Everything the keyboard extension is allowed to link. Keep this list short —
         // it is the build-time expression of the ~60 MB ceiling (see docs/CONSTRAINTS.md C4).
@@ -33,6 +34,7 @@ let package = Package(
         .target(name: "PikoMemory", dependencies: ["PikoKit", "PikoMind"]),
         .target(name: "PikoBrain", dependencies: ["PikoKit", "PikoMemory"]),
         .target(name: "PikoPhotos", dependencies: ["PikoKit"]),
+        .target(name: "PikoVoice"),
         .target(name: "PikoUI", dependencies: ["PikoKit"], resources: [.process("Resources")]),
         // Stand-ins shared by the tests. PikoAppTests compiles the same folder (App/project.yml).
         .target(name: "PikoTestSupport", dependencies: ["PikoKit", "PikoBrain"], path: "Tests/Support"),
@@ -40,6 +42,7 @@ let package = Package(
         .testTarget(name: "PikoMemoryTests", dependencies: ["PikoMemory", "PikoMind", "PikoKit", "PikoTestSupport"], resources: [.copy("Fixtures")]),
         .testTarget(name: "PikoMindTests", dependencies: ["PikoMind", "PikoMemory", "PikoKit"]),
         .testTarget(name: "PikoPhotosTests", dependencies: ["PikoPhotos", "PikoKit"]),
+        .testTarget(name: "PikoVoiceTests", dependencies: ["PikoVoice"]),
         .testTarget(name: "PikoUITests", dependencies: ["PikoUI", "PikoKit"], exclude: ["ContextLoopUITests.swift"]),
         .testTarget(name: "PikoBridgeTests", dependencies: ["PikoBridge", "PikoKit"]),
         .testTarget(name: "PikoAudioTests", dependencies: ["PikoAudio", "PikoKit", "PikoTestSupport"]),
@@ -96,7 +99,7 @@ let package = Package(
         ),
         .testTarget(name: "PikoKeyboardTests", dependencies: ["PikoKit", "PikoKeyboardCore"]),
         // Empty everywhere but in the Mac build that `make measure` makes.
-        .testTarget(name: "PikoMeasureTests", dependencies: ["PikoAudio", "PikoTranscribe", "PikoBrain", "PikoKit"]),
+        .testTarget(name: "PikoMeasureTests", dependencies: ["PikoAudio", "PikoTranscribe", "PikoBrain", "PikoKit", "PikoVoice"]),
         .testTarget(name: "PikoBrainTests", dependencies: ["PikoBrain", "PikoKit", "PikoMemory", "PikoTestSupport"]),
     ]
 )
