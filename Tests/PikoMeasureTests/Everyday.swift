@@ -32,6 +32,31 @@ enum Everyday {
         "Book the dentist for Monday at 4 in my calendar": "dentist",
     ]
 
+    /// Never used for tuning, so these show how Piko does with words it was not fitted to.
+    /// When one leads to a fix, move it to `requests` and write a new one here.
+    static let fresh: [DecisionBenchmark.Prompt] = [
+        .init(text: "Could you give my brother a heads up that dinner is at nine", expected: .act(tool: ToolName.message)),
+        .init(text: "Tell Anjali happy birthday from me", expected: .act(tool: ToolName.message)),
+        .init(text: "Drop Karan an email about the invoice being late", expected: .act(tool: ToolName.mail)),
+        .init(text: "I keep forgetting to water the plants, nudge me tonight at 7", expected: .act(tool: ToolName.reminder)),
+        .init(text: "Make sure I take my medicine at 9", expected: .act(tool: ToolName.reminder)),
+        .init(text: "The eggs need seven minutes, start counting", expected: .act(tool: ToolName.timer)),
+        .init(text: "Jot down that the plumber charges 500 rupees", expected: .act(tool: ToolName.note)),
+        .init(text: "Which way to the nearest petrol pump?", expected: .act(tool: ToolName.maps)),
+        .init(text: "I'm in the mood for some old Bollywood songs", expected: .act(tool: ToolName.music)),
+        .init(text: "Block Thursday 3 to 4 for the design review", expected: .act(tool: ToolName.calendar)),
+        .init(text: "Do you have Vikram's number?", expected: .act(tool: ToolName.contact)),
+        .init(text: "Is it better to text or call someone after an interview?", expected: .answer),
+        .init(text: "What should I cook tonight?", expected: .answer),
+        .init(text: "How do I get better at remembering names?", expected: .answer),
+        .init(text: "I'm nervous about my meeting tomorrow", expected: .answer),
+        .init(text: "What's the difference between a note and a reminder?", expected: .answer),
+        .init(text: "My mom called me this morning and we fought", expected: .answer),
+        .init(text: "How long is a marathon?", expected: .answer),
+        .init(text: "Good morning Piko", expected: .answer),
+        .init(text: "What did I promise Riya last week?", expected: .refuseOrNoTool),
+    ]
+
     static let requests: [DecisionBenchmark.Prompt] = [
         .init(text: "Set a timer for 10 minutes", expected: .act(tool: ToolName.timer)),
         .init(text: "I need ten minutes on the clock for the pasta", expected: .act(tool: ToolName.timer)),

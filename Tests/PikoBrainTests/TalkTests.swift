@@ -94,7 +94,7 @@ private actor TalkProbe {
         let result = try await ModelDecider(generate: { _, _, _ in
             .init(kind: "act", reply: "", steps: [.init(tool: ToolName.message, text: "Priya: I'm sorry, traffic", when: nil)])
         }, talk: { _, _ in "Hi." }).decide("Let Priya know I'm running late", tools: DecisionBenchmark.descriptors, now: now)
-        guard case .unknown = result.decision else { Issue.record("invented message: \(result)"); return }
+        if case .act = result.decision { Issue.record("invented message: \(result)") }
     }
 
     @Test(arguments: ["schedule lunch with Sam", "Hey Piko, schedule lunch with Sam",
@@ -134,6 +134,23 @@ private actor TalkProbe {
         guard case .answer(let reply) = result.decision else { Issue.record("expected an answer"); return }
         #expect(reply.count <= 300)
         #expect(reply.hasSuffix("sentence."))
+    }
+
+    @Test func anActionThatCannotBeMadeOfTheirWordsBecomesTalk() async throws {
+        let result = try await ModelDecider(generate: { _, _, _ in
+            .init(kind: "act", reply: "", steps: [.init(tool: ToolName.calendar, text: "Hiking trip", when: nil)])
+        }, talk: { _, _ in "What do you feel like doing?" })
+            .decide("Can you help me plan my weekend?", tools: tools, now: now)
+        #expect(result == .init(decision: .answer("What do you feel like doing?"), source: .model))
+    }
+
+    /// The model answers in plain words, so only names Piko knows may come through.
+    @Test(arguments: [
+        ("timer.set", [ToolName.timer]), ("talk.", ["talk"]), ("\"calendar.create\", timer.set\n", [ToolName.calendar, ToolName.timer]),
+        ("timer.set, Sam", [ToolName.timer]), ("message.compose", []), ("I can't help with that.", []), ("", []),
+    ])
+    func onlyKnownNamesCount(answer: String, needs: [String]) {
+        #expect(DecisionPrompt.needs(in: answer, offered: tools) == needs)
     }
 
     @Test func failuresNeverMentionTheEngine() async throws {

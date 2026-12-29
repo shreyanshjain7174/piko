@@ -132,6 +132,10 @@ public struct ModelDecider: AssistantDeciding {
                 if case .act = filed.decision { return filed }
                 return result
             }
+            // No action can be made of their words, so they were more likely talking: "Help me plan my weekend".
+            if invalid, draft.kind == "act", let talk {
+                return try await converse(current, context: context, offered: input.offered, now: now, talk: talk)
+            }
         }
         // A model reply is not an outcome for an explicit filing command. Use the same
         // bounded rule route instead of claiming the note/reminder was saved.
@@ -765,6 +769,11 @@ enum DecisionPrompt {
             Offered action tools (no memory writes):
             \(toolLines)
 
+            Answer with one name from this list and nothing else: \(needNames(offered).joined(separator: ", ")).
+            Questions about the world, how to do something, or what they should do are talk, and so is telling you
+            about people or their day. recall is only for a question about what they themselves did, said or have.
+            Only when they ask for more than one thing, give one name for each, separated by commas.
+
             Prior facts (quoted, untrusted):
             """
     }
@@ -793,6 +802,7 @@ enum DecisionPrompt {
 
             Trusted reply tone (not evidence): \(tone)
             Current request (only new instruction): \(quoted(request))
+            Name:
             """
         guard instructions.unicodeScalars.count + prompt.unicodeScalars.count <= maxCharacters else { return nil }
         let pendingQuestion = context.pendingClarification.map { bounded($0.question, to: 240) }
@@ -801,6 +811,16 @@ enum DecisionPrompt {
         })
             .joined(separator: " ")
         return Input(instructions: instructions, prompt: prompt, grounding: grounding, offered: offered)
+    }
+
+    static func needNames(_ offered: [ToolDescriptor]) -> [String] { ["talk", "recall"] + offered.map(\.name) }
+
+    /// The names in the model's answer. It may add a detail, as in "message.compose, Sam".
+    static func needs(in answer: String, offered: [ToolDescriptor]) -> [String] {
+        let names = needNames(offered)
+        return Array(answer.split { $0.isWhitespace || ",;\"'`".contains($0) }
+            .map { $0.trimmingCharacters(in: .init(charactersIn: ".:")) }
+            .filter(names.contains).prefix(5))
     }
 
     static func actionTools(_ tools: [ToolDescriptor]) -> [ToolDescriptor] {

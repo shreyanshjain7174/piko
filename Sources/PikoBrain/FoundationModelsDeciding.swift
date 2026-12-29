@@ -12,13 +12,18 @@ enum FoundationModelsDeciding {
     private static func draft(in session: LanguageModelSession, prompt: String,
                               offered: [ToolDescriptor]) async throws -> ModelDecider.Draft {
         let options = GenerationOptions(samplingMode: .greedy)
-        let need = Schema(name: "Need", anyOf: ["talk", "recall"] + offered.map(\.name))
-        let needs = try await session.respond(
-            to: prompt,
-            schema: GenerationSchema(root: Schema(name: "Needs", properties: [
-                .init(name: "needs", schema: Schema(arrayOf: need, minimumElements: 1, maximumElements: 5)),
-            ]), dependencies: []),
-            options: options).content.value([String].self, forProperty: "needs")
+        // Plain names come about 0.3 s sooner than a form does, and with fewer actions nobody asked for.
+        var needs = DecisionPrompt.needs(in: try await session.respond(to: prompt, options: options).content,
+                                         offered: offered)
+        if needs.isEmpty {
+            let need = Schema(name: "Need", anyOf: DecisionPrompt.needNames(offered))
+            needs = try await session.respond(
+                to: "Say it with the names from the list.",
+                schema: GenerationSchema(root: Schema(name: "Needs", properties: [
+                    .init(name: "needs", schema: Schema(arrayOf: need, minimumElements: 1, maximumElements: 5)),
+                ]), dependencies: []),
+                options: options).content.value([String].self, forProperty: "needs")
+        }
         // Talk or recall next to an action means it was not sure they asked for one.
         if needs.contains("talk") { return .init(kind: "talk", reply: "", steps: []) }
         if needs.contains("recall") {
