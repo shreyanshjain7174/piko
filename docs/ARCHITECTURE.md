@@ -69,14 +69,19 @@ The model decides this, not a list of command words. `FoundationModelsDeciding` 
 questions in one session: which offered actions they want (or `talk`, or `recall` for something in
 their own life), then only the blanks for those actions, such as who a message is for and what it
 says (`ActionForm`). Named blanks keep it to the user's words. A blank it needs and did not get
-becomes a question.
+becomes a question. An action that cannot be made of the user's words becomes talk.
+
+The first question is answered with plain names, and only names on the list count. A form took about
+0.3 s longer on a Mac. It is still used when no known name comes back.
 
 `ModelDecider` then checks every word and date against what was said, and against what Piko was
 told for a recalled answer. Command words still do two smaller jobs: a few exact commands ("set a
 timer for 10 minutes") skip the model, and an action asked for without one is always read back first.
 
-The questions cost about 0.7 s each on a Mac. Running the chat reply beside them does not help: the
-model answers one thing at a time.
+Every call to the model costs 0.25 to 0.5 s on a Mac before its first word, so fewer calls and fewer words
+are what make replies faster. These were measured and do not help: running the chat reply beside the
+questions (the model answers one thing at a time), one session for both (longer, worse replies), and
+speaking while the reply is written (short replies arrive in one burst).
 
 `make measure WHAT=answers` scores this on everyday requests (`Tests/PikoMeasureTests/Everyday.swift`).
 

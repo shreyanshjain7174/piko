@@ -31,8 +31,8 @@ struct MeasureTests {
 
     /// Everyday requests, said the way people say them. Scored on what Piko decides, not on its words.
     @Test func answers() async throws {
-        var right = 0
-        for prompt in Everyday.requests {
+        var right: [String: Int] = [:]
+        for (group, prompt) in Everyday.requests.map({ ("known", $0) }) + Everyday.fresh.map({ ("fresh", $0) }) {
             _ = await DecisionModelWarmer.shared.prewarm(personality: .warm, tools: tools)
             try await Task.sleep(for: .milliseconds(500))
             let asked = ContinuousClock.now
@@ -41,7 +41,7 @@ struct MeasureTests {
             let score = DecisionBenchmark.score(prompt, result: result)
             let kept = Everyday.kept[prompt.text].map(describe(result.decision).lowercased().contains) ?? true
             let good = score.productPass && kept
-            if good { right += 1 }
+            if good { right[group, default: 0] += 1 }
             print("MEASURE", prompt.text.replacing(" ", with: "_"), good ? "ok" : "WRONG", took,
                   "|", prompt.text, "|", describe(result.decision))
             if !good, let input = DecisionPrompt.make(prompt.text, context: .init(), tools: tools) {
@@ -50,7 +50,8 @@ struct MeasureTests {
                 print("DRAFT", prompt.text, "=>", draft, result.source)
             }
         }
-        print("MEASURED \(right) of \(Everyday.requests.count) right")
+        print("MEASURED \(right["known"] ?? 0) of \(Everyday.requests.count) right, and \(right["fresh"] ?? 0) of",
+              "\(Everyday.fresh.count) it was never tuned on")
     }
 
     /// Bella saying what Piko says. Counts from the finished reply to the first sound, and to the last.
