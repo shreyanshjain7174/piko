@@ -45,6 +45,7 @@ public struct FollowUpPolicy: Sendable {
         let closings: Set<String> = [
             "thats all", "thats it", "nothing else", "no thanks", "no thank you",
             "thanks", "thank you", "bye", "goodbye", "stop", "done", "all done",
+            "enough", "thats enough", "stop talking", "be quiet", "never mind",
         ]
         return closings.contains(words.joined(separator: " "))
     }

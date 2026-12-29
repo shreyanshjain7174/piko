@@ -65,7 +65,7 @@ import Testing
     @Test(arguments: [
         "That’s all.", "that's all!", "thats all", "nothing else", "No, thanks.",
         "Thanks!", "thank you", "Bye.", "goodbye", "STOP!", "done",
-        "Okay, Piko, that’s all!", "ok, no thanks, piko", "Piko, bye, okay.",
+        "Okay, Piko, that’s all!", "ok, no thanks, piko", "Piko, bye, okay.", "Okay, that's enough.", "Never mind.",
     ])
     func shortClosings(_ text: String) {
         #expect(FollowUpPolicy.isClosing(text))

@@ -28,7 +28,7 @@ app() {
 }
 capture() {
   xcodebuild test -scheme Piko-Package -destination "$DESTINATION" -derivedDataPath .build/check/package \
-    ARCHS=arm64 -only-testing:PikoTranscribeTests -parallel-testing-enabled NO
+    ARCHS=arm64 -only-testing:PikoTranscribeTests -only-testing:PikoAudioTests -parallel-testing-enabled NO
 }
 security() {
   semgrep scan --config p/swift --config p/secrets --metrics=off --error --quiet App Sources Tests scripts

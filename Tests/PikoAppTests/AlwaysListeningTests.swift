@@ -17,6 +17,13 @@ struct AlwaysListeningTests {
             for await _ in buffers {}
             return false
         }
+        func waitForSomeone(in buffers: AsyncStream<AVAudioPCMBuffer>, while piko: String) async -> Bool { false }
+    }
+
+    /// Hears someone at once, as if they talked over Piko.
+    private struct Interrupting: WakeListener {
+        func waitForCall(in buffers: AsyncStream<AVAudioPCMBuffer>) async -> Bool { false }
+        func waitForSomeone(in buffers: AsyncStream<AVAudioPCMBuffer>, while piko: String) async -> Bool { true }
     }
 
     private func makeSession() throws -> SessionCoordinator {
@@ -45,6 +52,24 @@ struct AlwaysListeningTests {
         try await session.arm()
         try await Task.sleep(for: .milliseconds(300))
         #expect(await listener.waits == 0)
+        await session.disarm()
+    }
+
+    @Test func talkingOverPikoStopsTheReply() async throws {
+        let session = try makeSession(), speaker = Speaker()
+        let listening = AlwaysListening(session: session, listener: Interrupting())
+        listening.set(false)
+        try await session.arm()
+        var isSpeaking = false
+        speaker.onSpeakingChange = { isSpeaking = $0 }
+        let spoken = speaker.isEnabled
+        UserDefaults.standard.set(true, forKey: Speaker.enabledKey)
+        defer { UserDefaults.standard.set(spoken, forKey: Speaker.enabledKey) }
+        let reply = String(repeating: "This is a very long reply. ", count: 40)
+        let started = ContinuousClock.now
+        #expect(await listening.say(reply, with: speaker))
+        #expect(started.duration(to: .now) < .seconds(10))
+        #expect(!isSpeaking)
         await session.disarm()
     }
 }

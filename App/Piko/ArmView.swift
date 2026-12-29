@@ -472,9 +472,14 @@ final class HomeViewModel: ObservableObject {
         saveCompanionPreferences(preferences)
     }
 
-    private func speak(_ text: String) async {
-        guard usesVoiceFollowUp, isCompanionActive, !companionPreferences.quietMode else { return }
-        await speaker.say(text, personality: companionPreferences.personality)
+    /// Returns true when they talked over it. Listening next picks up from their first word.
+    @discardableResult
+    private func speak(_ text: String) async -> Bool {
+        guard usesVoiceFollowUp, isCompanionActive, !companionPreferences.quietMode else { return false }
+        let talkedOver = await app.say(text, with: speaker, personality: companionPreferences.personality)
+        // They are talking to Piko by themselves, so the count of automatic listens starts again.
+        if talkedOver, followUpPolicy.isVoiceTurnActive { followUpPolicy.beginVoiceTurn() }
+        return talkedOver
     }
 
     /// Also used when Control Center delivers a result before Home initiated capture.
@@ -715,6 +720,7 @@ final class HomeViewModel: ObservableObject {
         let owner = requestID ?? UUID()
         if requestID == nil {
             guard isCompanionActive, UIApplication.shared.applicationState == .active else { return }
+            app.captureCoordinator.isTalkedOver = false
             beginVoiceTurn()
             responseTask?.cancel()
             setResponseID(owner)
@@ -2073,17 +2079,18 @@ final class HomeViewModel: ObservableObject {
                 self?.isCelebrating = false
             }
         }
+        var talkedOver = false
         if !allDone || companionPreferences.shouldPresentRoutine(.completion) {
             let memoryOutcome: String? = plan.count == 1
                 && (plan[0].tool == ToolName.remember || plan[0].tool == ToolName.forget)
                 ? outcomes.first.flatMap { if case .done(let text) = $0.status { text } else { nil } }
                 : nil
-            await speak(allDone ? (memoryOutcome ?? (ack == "Saved." ? "Saved." : "Done."))
+            talkedOver = await speak(allDone ? (memoryOutcome ?? (ack == "Saved." ? "Saved." : "Done."))
                                 : "Some of that didn’t work. Have a look.")
         }
         guard isCurrent(requestID, session: session) else { return }
         isExecutingTools = false
-        if allDone {
+        if allDone || talkedOver {
             await listen(followUp: true, requestID: requestID)
         } else {
             await finishTurn(requestID: requestID)

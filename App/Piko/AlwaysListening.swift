@@ -3,8 +3,8 @@ import PikoAudio
 import PikoKit
 import PikoTranscribe
 
-/// Keeps Piko ready for "Hey Piko" while the user has that switched on. Everything heard while
-/// waiting is dropped on this iPhone; only a request that follows the call is kept.
+/// Keeps Piko ready for "Hey Piko" while the user has that switched on, and for someone talking over a
+/// reply. Everything heard while waiting is dropped on this iPhone; only a request that follows is kept.
 @MainActor
 final class AlwaysListening {
     static let key = "PikoAlwaysListening"
@@ -13,6 +13,7 @@ final class AlwaysListening {
     private let listener: any WakeListener
     private var waiting: Task<Void, Never>?
     private var phases: Task<Void, Never>?
+    private var isTalkedOver = false
     /// Someone said "Hey Piko".
     var onCall: (@MainActor () async -> Void)?
 
@@ -59,6 +60,26 @@ final class AlwaysListening {
                 try? await Task.sleep(for: .seconds(2))
             }
         }
+    }
+
+    /// Says a reply, and stops when someone talks over it. Returns true then; what they said so far is kept.
+    func say(_ reply: String, with speaker: Speaker, personality: PikoPersonality = .warm) async -> Bool {
+        isTalkedOver = false
+        guard speaker.isEnabled, session.canHearOverPlayback else {
+            await speaker.say(reply, personality: personality)
+            return false
+        }
+        stopWaiting()
+        let listening = Task {
+            guard await listener.waitForSomeone(in: session.waitingBuffers(), while: reply),
+                  !Task.isCancelled else { return }
+            isTalkedOver = true
+            speaker.stop()
+        }
+        await speaker.say(reply, personality: personality)
+        listening.cancel()
+        if Self.isOn { wait() } else if !isTalkedOver { session.stopWaiting() }
+        return isTalkedOver
     }
 
     private func stopWaiting() {

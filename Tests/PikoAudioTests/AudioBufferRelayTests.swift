@@ -51,7 +51,11 @@ import Testing
         let relay = AudioBufferRelay()
         let (waiting, call) = AsyncStream<AVAudioPCMBuffer>.makeStream()
         relay.wait(call)
-        for number in 1...6 { relay.receive(try second(number)) }
+        for number in 1...5 { relay.receive(try second(number)) }
+        // Someone else listens on, mid-sentence. Nothing said so far is lost.
+        let (_, next) = AsyncStream<AVAudioPCMBuffer>.makeStream()
+        relay.wait(next)
+        relay.receive(try second(6))
         let (stream, output) = AsyncStream<AVAudioPCMBuffer>.makeStream()
         let (_, levels) = AsyncStream<AudioLevelMonitor.Reading>.makeStream()
         relay.begin(buffers: output, levels: levels, includingRecent: true)
@@ -61,7 +65,7 @@ import Testing
         for await buffer in stream { heard.append(buffer.floatChannelData?[0][0] ?? 0) }
         for await _ in waiting { waited += 1 }
         #expect(heard == [3, 4, 5, 6, 7])
-        #expect(waited == 6)
+        #expect(waited == 5)
     }
 
     @Test func aTappedCaptureHasNothingFromBeforeTheTap() async throws {

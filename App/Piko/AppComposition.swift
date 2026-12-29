@@ -350,6 +350,14 @@ final class AppComposition {
         captureCoordinator.isCalledByName = false
     }
 
+    /// Says a reply. Returns true when someone talked over it: Piko is quiet by then, and the next capture
+    /// starts with their words.
+    func say(_ reply: String, with speaker: Speaker, personality: PikoPersonality) async -> Bool {
+        let talkedOver = await alwaysListening.say(reply, with: speaker, personality: personality)
+        captureCoordinator.isTalkedOver = talkedOver
+        return talkedOver
+    }
+
     /// Switches "always listen" on or off. On needs the microphone, so it can throw.
     func setAlwaysListening(_ on: Bool) async throws {
         alwaysListening.set(on)
@@ -554,7 +562,7 @@ final class AppComposition {
     /// Nobody is watching the screen, so end the turn on a pause the way Home does, then finish it
     /// with `finishBackgroundTurn`. Whether the keyboard or this turn armed the session, the turn
     /// is decided the same way; only who releases the microphone differs.
-    private func watchBackgroundTurn(after baseline: CaptureDraft?, releaseMicrophone: Bool) {
+    private func watchBackgroundTurn(after baseline: CaptureDraft?, releaseMicrophone: Bool, talkedOver: Bool = false) {
         backgroundTurnTask?.cancel()
         backgroundTurnOwnsMicrophone = releaseMicrophone
         backgroundTurnTask = Task { [weak self] in
@@ -582,7 +590,8 @@ final class AppComposition {
                     || EndOfTurn.shouldStop(heard: heard, quietFor: now.timeIntervalSince(lastChange),
                                             waited: now.timeIntervalSince(started)) else { continue }
                 await self.captureCoordinator.stopCapture()
-                await self.finishBackgroundTurn(after: resultBefore, releaseMicrophone: releaseMicrophone)
+                await self.finishBackgroundTurn(after: resultBefore, releaseMicrophone: releaseMicrophone,
+                                                talkedOver: talkedOver)
                 return
             }
         }
@@ -592,13 +601,15 @@ final class AppComposition {
     /// Piko running), show the outcome on the Island, keep the Island up for the same
     /// `assistantClearDelay` a done or failed status shows, then release the microphone if this
     /// turn armed it. A keyboard-armed session keeps its Island; the status clears on its own.
-    private func finishBackgroundTurn(after resultBefore: UUID?, releaseMicrophone: Bool) async {
+    private func finishBackgroundTurn(after resultBefore: UUID?, releaseMicrophone: Bool, talkedOver: Bool) async {
         // If Piko came on screen meanwhile, Home owns the session and decides the result itself.
         guard !isOnScreen else {
             backgroundTurnOwnsMicrophone = false
             return
         }
-        if let result = channel.readResult(), result.id != resultBefore {
+        // "Stop" said over Piko only means stop talking.
+        if let result = channel.readResult(), result.id != resultBefore,
+           !(talkedOver && FollowUpPolicy.isClosing(result.shipped)) {
             let reply = await decideOffScreen(result)
             guard !Task.isCancelled else { return }
             if isOnScreen {
@@ -609,12 +620,20 @@ final class AppComposition {
             }
             // They asked out loud, so answer out loud. The microphone session keeps Piko running meanwhile.
             if let reply, let preferences = try? PikoCompanionStore().preferences, !preferences.quietMode {
-                await withTaskCancellationHandler {
-                    await speaker.say(reply, personality: preferences.personality)
+                let talkedOver = await withTaskCancellationHandler {
+                    await say(reply, with: speaker, personality: preferences.personality)
                 } onCancel: {
                     Task { @MainActor in self.speaker.stop() }
                 }
                 guard !Task.isCancelled else { return }
+                if talkedOver, !isOnScreen {
+                    let baseline = channel.readDraft()
+                    try? await captureCoordinator.startCapture()
+                    if session.currentPhase == .capturing {
+                        watchBackgroundTurn(after: baseline, releaseMicrophone: releaseMicrophone, talkedOver: true)
+                        return
+                    }
+                }
             }
             if releaseMicrophone {
                 try? await Task.sleep(for: LiveActivityContent.assistantClearDelay)

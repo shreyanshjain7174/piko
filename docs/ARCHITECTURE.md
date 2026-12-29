@@ -162,6 +162,18 @@ the same samples as the original, before Piko raised the volume.
   76 minutes nonstop on an iPhone 17 with iOS 27.3.1 had none, using the original engine.
 - `make measure WHAT=voice` times the first sound: 0.07 to 0.19 seconds on a Mac, not an iPhone.
 
+**Talking over Piko.** The microphone stays open while Piko speaks. `AlwaysListening.say` listens on it, and words
+that are not part of the reply stop Piko. The next capture then starts up to 4 seconds back, so the first words
+are kept. "Stop" only ends the talking.
+
+- `setPrefersEchoCancelledInput` makes iOS take the speaker's sound out of the microphone. Apple offers it on some
+  iPhones from 2024 on. Without it, and without headphones, Piko finishes speaking before it listens.
+- Voice processing (`setVoiceProcessingEnabled`) works on more iPhones, but changes the sound of everything played.
+- `TalkOver` is the second guard. It needs 2 words that Piko is not saying, or one clear word such as "stop".
+- `make measure WHAT=over`, on a Mac: Piko noticed all 6 interruptions, about 1.5 seconds after the first sound,
+  because `SpeechTranscriber` sends words about once a second. It ignored its own voice in 18 of 18 tries, even at
+  full volume. Echo and timing in a real room have not been tested on an iPhone.
+
 **Finding a note by meaning.** A bundled 32 MB sentence model (`models/meaning`, built by
 `scripts/prepare-meaning-model.py` from bge-small-en-v1.5, MIT) turns each note into 384 numbers,
 stored as int8. A question goes through the same model, every stored vector is compared, and the 8
