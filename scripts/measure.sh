@@ -3,6 +3,7 @@
 #   scripts/measure.sh turn      spoken clips: when listening ended and when the reply was ready
 #   scripts/measure.sh answers   everyday requests: what Piko decided, and how long it took
 #   scripts/measure.sh voice     Bella saying 6 replies: time to the first sound and to the last
+#   scripts/measure.sh over      someone talking over Bella, and Bella alone, which Piko must ignore
 # Nothing else should be busy on the Mac meanwhile. These are not iPhone numbers.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -12,7 +13,8 @@ case "$WHAT" in
   turn) TEST='turn()' ;;
   answers) TEST='answers()' ;;
   voice) TEST='voice()' ;;
-  *) echo "Usage: $0 turn|answers|voice" >&2; exit 2 ;;
+  over) TEST='over()' ;;
+  *) echo "Usage: $0 turn|answers|voice|over" >&2; exit 2 ;;
 esac
 OUT="$PWD/.build/measure" CLIPS="$PWD/.build/measure/clips"
 mkdir -p "$CLIPS"
@@ -50,6 +52,9 @@ touch "$OUT/$WHAT.last"
 if [[ $WHAT == voice ]]; then
   echo "Seconds from the finished reply. Sound is the first sentence ready to play, all is the last."
   printf '%6s %6s %6s  %s\n' 'sound' 'all' 'last' 'reply'
+elif [[ $WHAT == over ]]; then
+  echo "Heard is 1 when Piko noticed someone. After is seconds from their first sound."
+  printf '%6s %6s %6s  %s\n' 'heard' 'after' 'last' 'clip'
 else
   echo "Seconds. Reply is the whole reply, before it is spoken."
   printf '%6s %6s %6s  %s\n' 'ended' 'reply' 'last' 'heard | reply'

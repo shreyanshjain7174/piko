@@ -35,8 +35,15 @@ final class AudioBufferRelay: @unchecked Sendable {
     /// Sends idle audio to `waiting` until a capture begins or the session ends.
     func wait(_ waiting: AsyncStream<AVAudioPCMBuffer>.Continuation) {
         lock.lock()
-        let previous = stopWaiting()
+        let previous = self.waiting   // The kept seconds stay: someone may be in the middle of a request.
         self.waiting = waiting
+        lock.unlock()
+        previous?.finish()
+    }
+
+    func endWait() {
+        lock.lock()
+        let previous = stopWaiting()
         lock.unlock()
         previous?.finish()
     }

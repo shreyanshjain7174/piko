@@ -30,9 +30,11 @@ public final class AVAudioSessionInterruptionSource: InterruptionSource, @unchec
 
             let routeChangeTask = Task {
                 for await note in NotificationCenter.default.notifications(named: AVAudioSession.routeChangeNotification) {
-                    // Foreground arming changes our own category before starting input.
+                    // Arming changes our own category and echo setting. SessionCoordinator watches its engine
+                    // for a new setting that stops it.
                     if let rawReason = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt,
-                       AVAudioSession.RouteChangeReason(rawValue: rawReason) == .categoryChange {
+                       let reason = AVAudioSession.RouteChangeReason(rawValue: rawReason),
+                       reason == .categoryChange || reason == .routeConfigurationChange {
                         continue
                     }
                     continuation.yield(.routeChanged)

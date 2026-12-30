@@ -39,6 +39,7 @@ public final class SessionCoordinator: ArmedSession {
     private var engine = AVAudioEngine()
     /// True only while a tap is installed. `removeTap` without a matching install crashes.
     private var tapInstalled = false
+    private var engineChanges: Task<Void, Never>?
     /// Simulator-only PCM source; production never substitutes silence for failed hardware.
     private var silencePumpTask: Task<Void, Never>?
 
@@ -152,6 +153,8 @@ public final class SessionCoordinator: ArmedSession {
         silencePumpTask?.cancel()
         silencePumpTask = nil
         relay.finish()
+        engineChanges?.cancel()
+        engineChanges = nil
         if tapInstalled {
             engine.inputNode.removeTap(onBus: 0)
             tapInstalled = false
@@ -200,12 +203,19 @@ public final class SessionCoordinator: ArmedSession {
         ))
     }
 
-    /// Idle audio, for hearing "Hey Piko". Finishes when a capture starts or the session ends.
+    /// Piko can listen while it speaks without hearing itself.
+    public var canHearOverPlayback: Bool { currentPhase == .armed && audioSession.leavesOutPlayback() }
+
+    /// Idle audio, for hearing "Hey Piko" or someone talking over Piko. Finishes when a capture starts
+    /// or the session ends.
     public func waitingBuffers() -> AsyncStream<AVAudioPCMBuffer> {
         let (stream, continuation) = AsyncStream<AVAudioPCMBuffer>.makeStream(bufferingPolicy: .bufferingNewest(256))
         if currentPhase == .armed { relay.wait(continuation) } else { continuation.finish() }
         return stream
     }
+
+    /// Forgets the last seconds of idle audio.
+    public func stopWaiting() { relay.endWait() }
 
     public func startCapture() async throws { try await startCapture(includingRecent: false) }
 
@@ -261,6 +271,15 @@ public final class SessionCoordinator: ArmedSession {
             tapInstalled = false
             currentPhase = .armed
             throw PikoError.sessionInterrupted
+        }
+        // The engine stops itself when the microphone's format changes.
+        engineChanges?.cancel()
+        engineChanges = Task { [weak self, engine] in
+            for await _ in NotificationCenter.default.notifications(named: .AVAudioEngineConfigurationChange, object: engine) {
+                guard !Task.isCancelled else { return }
+                await self?.disarm()
+                return
+            }
         }
         #endif
     }

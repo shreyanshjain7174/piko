@@ -1,4 +1,4 @@
-.PHONY: project open check check-fast measure test build clean setup lint
+.PHONY: project open check check-fast measure phone test build clean setup lint
 
 project:   ## regenerate the Xcode project from App/project.yml
 	cd App && xcodegen generate
@@ -12,8 +12,11 @@ check:     ## every test and scan, side by side
 check-fast: ## module tests and the keyboard check
 	./scripts/check.sh --fast
 
-measure:   ## time replies on this Mac: WHAT=turn (spoken clips), answers or voice
+measure:   ## time replies on this Mac: WHAT=turn (spoken clips), answers, voice or over
 	./scripts/measure.sh $(or $(WHAT),turn)
+
+phone:     ## build, install on the connected iPhone without opening Piko, and read the build number back
+	./scripts/install-iphone.sh
 
 test:      ## module tests, no simulator needed
 	swift build

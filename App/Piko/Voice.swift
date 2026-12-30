@@ -69,7 +69,7 @@ private enum Bella {
 
 /// Piko's spoken replies, made on this iPhone: Bella's voice, or Apple's when she is not ready or fails.
 @MainActor
-final class Speaker: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDelegate {
+final class Speaker: NSObject, ReplyVoice, AVSpeechSynthesizerDelegate, AVAudioPlayerDelegate {
     static let enabledKey = "PikoSpokenReplies"
     private let synthesizer = AVSpeechSynthesizer()
     private var player: AVAudioPlayer?

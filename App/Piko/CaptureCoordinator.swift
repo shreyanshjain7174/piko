@@ -92,13 +92,17 @@ public final class CaptureCoordinator {
     public private(set) var lastCaptureFromKeyboard = false
     /// The next capture answers "Hey Piko": it starts a few seconds back and leaves the call itself out.
     public var isCalledByName = false
+    /// The next capture is someone talking over Piko: it starts a few seconds back, with their first words.
+    public var isTalkedOver = false
 
     public func startCapture(fromKeyboard: Bool = false) async throws {
         try Task.checkCancellation()
         guard !isTidying, !isStartingCapture else { return }
         lastCaptureFromKeyboard = fromKeyboard
         let wasCalled = isCalledByName && !fromKeyboard
+        let talkedOver = isTalkedOver && !fromKeyboard
         isCalledByName = false
+        isTalkedOver = false
         isStartingCapture = true
         defer { isStartingCapture = false }
         if transcriptionTask != nil {
@@ -111,7 +115,7 @@ public final class CaptureCoordinator {
         sessionEpoch = max(sessionEpoch, channel.readDraft()?.sessionEpoch ?? 0) + 1
         let epoch = sessionEpoch
         try Task.checkCancellation()
-        try await session.startCapture(includingRecent: wasCalled)
+        try await session.startCapture(includingRecent: wasCalled || talkedOver)
         leavesOutCall = wasCalled
         guard epoch == sessionEpoch, session.currentPhase == .capturing else { return }
         if !fromKeyboard {
