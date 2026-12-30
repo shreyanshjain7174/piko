@@ -55,21 +55,27 @@ struct AlwaysListeningTests {
         await session.disarm()
     }
 
+    /// "Speaks" without a sound until it is stopped.
+    private final class SilentVoice: ReplyVoice {
+        let isEnabled = true
+        private(set) var isSpeaking = false
+        func say(_ text: String, personality: PikoPersonality) async {
+            isSpeaking = true
+            for _ in 0..<200 where isSpeaking { try? await Task.sleep(for: .milliseconds(10)) }
+        }
+        func stop() { isSpeaking = false }
+    }
+
     @Test func talkingOverPikoStopsTheReply() async throws {
-        let session = try makeSession(), speaker = Speaker()
+        let session = try makeSession(), voice = SilentVoice()
         let listening = AlwaysListening(session: session, listener: Interrupting())
         listening.set(false)
         try await session.arm()
-        var isSpeaking = false
-        speaker.onSpeakingChange = { isSpeaking = $0 }
-        let spoken = speaker.isEnabled
-        UserDefaults.standard.set(true, forKey: Speaker.enabledKey)
-        defer { UserDefaults.standard.set(spoken, forKey: Speaker.enabledKey) }
-        let reply = String(repeating: "This is a very long reply. ", count: 40)
-        let started = ContinuousClock.now
-        #expect(await listening.say(reply, with: speaker))
-        #expect(started.duration(to: .now) < .seconds(10))
-        #expect(!isSpeaking)
+        #expect(await listening.say("The sky is blue.", with: voice))
+        #expect(!voice.isSpeaking)
         await session.disarm()
     }
+
+    /// The tests run on someone's Mac.
+    @Test func testsNeverTalkOutLoud() { #expect(!Speaker().isEnabled) }
 }

@@ -224,6 +224,8 @@ schemes:
       targets: [PikoAppTests, PikoUITests]
       commandLineArguments:
         --piko-unit-test-host: true
+        # Tests never talk out loud on the Mac.
+        "-PikoSpokenReplies <false/>": true
   PikoKeyboard:
     build:
       targets:

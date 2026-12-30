@@ -90,6 +90,8 @@ private struct PikoRootContent: View {
 
 private struct SettingsView: View {
     @ObservedObject var model: HomeViewModel
+    private static let version = ["CFBundleShortVersionString", "CFBundleVersion"]
+        .compactMap { Bundle.main.object(forInfoDictionaryKey: $0) as? String }.joined(separator: " build ")
     let memory: any Memory
     let photos: PhotoRecall
     @State private var showSetup = false
@@ -247,6 +249,13 @@ private struct SettingsView: View {
                     Text("Private by design")
                 } footer: {
                     Text("Copying or sharing text is always your choice. You can delete individual dictations from History.")
+                }
+
+                Section {
+                    LabeledContent("Version", value: Self.version)
+                    #if DEBUG
+                    LabeledContent("Talking over", value: model.app.alwaysListening.lastTalkOver)
+                    #endif
                 }
 
                 if model.sessionActive {
